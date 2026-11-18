@@ -127,17 +127,17 @@ when present, also sources:
 
 ## Build
 
-Build this workspace from the `g1_control_ws` directory:
+Build the control interface and its dependencies from the `g1_control_ws` directory:
 
 ```bash
 cd ~/unitree_ros2
 source ./setup.sh
 cd g1_control_ws
-colcon build
+colcon build --packages-up-to g1_control_interface
 ```
 
 `g1_xr_teleop` uses a dedicated Python venv for Pinocchio, SciPy, and Vuer.
-When building that package, follow its linked README and invoke colcon through
+When building that package, follow the [XR build instructions](src/g1_xr_teleop/README.md#build) and invoke colcon through
 the active venv interpreter.
 
 After a successful build:
@@ -547,4 +547,4 @@ This workspace is intended to be used together with the existing Unitree ROS 2
 repository content. Please review and follow the license terms of the upstream
 Unitree packages and any local modifications in this repository.
 
-有关 tele operation 的部分参阅 [g1_xr_teleop README](src/g1_xr_teleop/README.md)。
+控制接口变更见[工作区中文修改日志](CHANGELOG_CN.md)。Quest 遥操作的安装和使用见 [XR README](src/g1_xr_teleop/README.md)，开发和验证记录见 [XR 中文修改日志](src/g1_xr_teleop/LOG_zh-CN.md)。

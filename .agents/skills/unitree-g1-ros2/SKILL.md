@@ -8,7 +8,7 @@ description: >
 context: project
 classification: project
 category: robotics
-version: 0.1.0
+version: 0.2.0
 ---
 
 # Unitree G1 ROS 2 Project
@@ -30,6 +30,11 @@ Within `g1_control_ws`, the ROS 2 packages are:
 - `src/g1_control_msgs`: custom messages and services.
 - `src/g1_control_interface`: runtime node, arm controller, locomotion
   controller, launch files, and configuration.
+- `src/g1_xr_teleop`: Quest WebXR input, arm IK and locomotion mapping.
+
+Paths in this skill are relative to `g1_control_ws` unless otherwise stated.
+Read `README.md` for the public API and `CHANGELOG_CN.md` for interface history.
+For XR, use `src/g1_xr_teleop/README.md` and `src/g1_xr_teleop/LOG_zh-CN.md`.
 
 ## Ownership Boundaries
 
@@ -75,27 +80,18 @@ may need machine-specific configuration in `setup.sh`.
 
 ## Build Workflow
 
-When changing `g1_control_ws`, build from the workspace root:
+For the control interface and its dependencies:
 
 ```bash
 cd ~/unitree_ros2
 source ./setup.sh
 cd g1_control_ws
-colcon build
+colcon build --packages-up-to g1_control_interface
 ```
 
-After the first successful build, new shells can usually use:
-
-```bash
-cd ~/unitree_ros2
-source ./setup.sh
-```
-
-Prefer focused builds when iterating on one package:
-
-```bash
-colcon build --packages-select g1_control_msgs g1_control_interface
-```
+For XR, activate the dedicated venv and follow the Build section of
+`src/g1_xr_teleop/README.md`. Use `python3 /usr/bin/colcon` so the
+installed console scripts use the interpreter that has Pinocchio.
 
 If message or service definitions change, rebuild both `g1_control_msgs` and
 all packages that depend on it.
@@ -130,14 +126,8 @@ rather than depending on lower-level Unitree internals.
 
 ## Verification
 
-For code changes, at minimum:
-
-```bash
-cd ~/unitree_ros2
-source ./setup.sh
-cd g1_control_ws
-colcon build
-```
+Build the affected packages using the workflow above. XR package tests and
+the offline IK benchmark are documented in the XR README.
 
 For robot-facing behavior, verify status topics before motion and start with
 small commands. Do not combine first-time large arm motions with walking tests.

@@ -456,7 +456,11 @@ Completed validation stages:
 6. Relative-clutch dry-run and real arm tracking.
 7. Unitree-absolute dry-run and combined real arm/loco tracking.
 8. Independent squeeze gating and measured pose-error diagnostics in software
-   tests; final robot regression testing is still required after this change.
+   tests.
+
+On 2026-11-18 the maintainer confirmed that the local code had been tested
+and performed the required functions. Commit `b1a219f` captures that baseline.
+See the [XR validation history](LOG_zh-CN.md) for the recorded test scope.
 
 The next engineering phase is quantitative tracking analysis: record XR target,
 IK output, interface commanded joints, and measured joints to isolate filter,
