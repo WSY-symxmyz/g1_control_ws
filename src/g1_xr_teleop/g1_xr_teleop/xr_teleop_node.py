@@ -13,10 +13,11 @@ from g1_control_msgs.msg import (
 )
 
 from .arm_command_mapper import ArmCommandMapper
+from .arm_hold_state import ArmHoldState
 from .arm_ik_adapter import ArmIKAdapter
 from .calibration import CalibrationState
 from .loco_command_mapper import LocoCommandMapper
-from .safety_gate import SafetyGate
+from .safety_gate import SafetyGate, controller_stream_is_fresh
 from .teleop_types import ArmState, ControllerStatus
 from .xr_input_adapter import XRInputAdapter
 
@@ -58,9 +59,16 @@ class G1XRTeleopNode(Node):
         self.arm_state = ArmState()
         self.status = ControllerStatus()
         self.last_safety_reason_keys = []
-        self.last_loco_allowed = False
+        self.last_safe = False
+        self.last_loco_allowed = self.enable_loco
+        self.last_right_a_pressed = False
         self.debug_tick_count = 0
         self.xr_stuck_timeout_sec = float(self.get_parameter("xr_stuck_timeout_sec").value)
+        self.xr_controller_command_timeout_sec = float(
+            self.get_parameter("xr_controller_command_timeout_sec").value
+        )
+        if self.xr_controller_command_timeout_sec <= 0.0:
+            raise ValueError("xr_controller_command_timeout_sec must be positive")
         self.xr_event_counts = {
             "camera_events": None,
             "controller_events": None,
@@ -86,6 +94,7 @@ class G1XRTeleopNode(Node):
             "hand_stale": False,
             "head_pose_stale": False,
             "controller_value_stale": False,
+            "controller_command_fresh": False,
             "camera_delta": 0,
             "controller_delta": 0,
             "hand_delta": 0,
@@ -105,6 +114,7 @@ class G1XRTeleopNode(Node):
             self.arm_joint_names,
             self.get_parameter("arm_command_duration_sec").value,
         )
+        self.arm_hold = ArmHoldState(len(self.arm_joint_names))
         self.loco_mapper = LocoCommandMapper(
             self.get_parameter("loco_max_vx").value,
             self.get_parameter("loco_max_vy").value,
@@ -115,8 +125,7 @@ class G1XRTeleopNode(Node):
         )
         self.safety_gate = SafetyGate(
             self.get_parameter("require_deadman").value,
-            self.get_parameter("deadman_source").value,
-            self.get_parameter("deadman_threshold").value,
+            self.get_parameter("squeeze_threshold").value,
             self.get_parameter("max_abs_joint_step_rad").value,
         )
 
@@ -166,8 +175,7 @@ class G1XRTeleopNode(Node):
         self.declare_parameter("enable_arm", True)
         self.declare_parameter("enable_loco", True)
         self.declare_parameter("require_deadman", True)
-        self.declare_parameter("deadman_source", "right_trigger")
-        self.declare_parameter("deadman_threshold", 0.2)
+        self.declare_parameter("squeeze_threshold", 0.2)
         self.declare_parameter("max_abs_joint_step_rad", 0.2)
         self.declare_parameter("arm_command_duration_sec", 0.05)
         self.declare_parameter("loco_command_duration_sec", 0.15)
@@ -176,7 +184,8 @@ class G1XRTeleopNode(Node):
         self.declare_parameter("loco_max_vy", 0.1)
         self.declare_parameter("loco_max_omega", 0.25)
         self.declare_parameter("loco_deadzone", 0.08)
-        self.declare_parameter("print_debug", True)
+        self.declare_parameter("print_debug", False)
+        self.declare_parameter("xr_controller_command_timeout_sec", 0.25)
         self.declare_parameter("xr_stuck_timeout_sec", 1.0)
         self.declare_parameter(
             "g1arm7_joint_names",
@@ -288,65 +297,137 @@ class G1XRTeleopNode(Node):
         xr_health = self._update_xr_health(frame, xr_debug)
 
         target_positions = None
+        measured_pose_error = None
         current_positions = self._current_positions_for_ik()
         current_velocities = self._current_velocities_for_ik()
+        controller_stream_healthy = bool(
+            xr_health.get("controller_command_fresh", False)
+        )
+        left_enabled, right_enabled = self.safety_gate.controller_enables(
+            frame.controller,
+            stream_healthy=controller_stream_healthy,
+        )
+        any_controller_enabled = left_enabled or right_enabled
+        arm_hold_reference = current_positions
 
         if self.enable_arm and self.get_parameter("enable_ik").value:
-            left_robot_pose = None
-            right_robot_pose = None
-            if self.calibration.mode == "relative_clutch":
-                left_robot_pose, right_robot_pose = self.arm_ik.forward_kinematics(
-                    current_positions
-                )
-            left_wrist, right_wrist, captured = self.calibration.update(
+            left_robot_pose, right_robot_pose = self.arm_ik.forward_kinematics(
+                current_positions
+            )
+            left_wrist, right_wrist, transitions = self.calibration.update(
                 frame.left_wrist_pose,
                 frame.right_wrist_pose,
                 left_robot_pose,
                 right_robot_pose,
-                engaged=self.safety_gate.deadman_pressed(frame.controller),
+                left_engaged=left_enabled,
+                right_engaged=right_enabled,
                 motion_ready=frame.motion_ready,
                 stream_healthy=self._arm_xr_stream_healthy(xr_health),
             )
-            if captured:
-                self.arm_ik.reset(current_positions)
-                self.get_logger().info(
-                    "Relative arm clutch engaged; XR and robot wrist anchors captured"
+            left_arm_enabled = left_enabled and left_wrist is not None
+            right_arm_enabled = right_enabled and right_wrist is not None
+            any_arm_enabled = left_arm_enabled or right_arm_enabled
+            arm_hold_reference = self.arm_hold.update(
+                current_positions,
+                left_arm_enabled,
+                right_arm_enabled,
+            )
+            left_ik_target = (
+                left_wrist if left_arm_enabled else left_robot_pose
+            )
+            right_ik_target = (
+                right_wrist if right_arm_enabled else right_robot_pose
+            )
+            if self.print_debug:
+                measured_pose_error = self._measured_pose_error(
+                    current_positions,
+                    left_ik_target,
+                    right_ik_target,
+                    left_arm_enabled,
+                    right_arm_enabled,
                 )
-                target_positions = list(current_positions)
-            elif left_wrist is not None and right_wrist is not None:
+            if any(transitions.values()):
+                self.arm_ik.reset(current_positions)
+                changed_sides = ",".join(
+                    side for side, changed in transitions.items() if changed
+                )
+                self.get_logger().info(
+                    f"Arm tracking engaged for {changed_sides} controller(s) "
+                    f"(mode={self.calibration.mode})"
+                )
+                target_positions = self.arm_hold.apply(
+                    current_positions,
+                    left_arm_enabled,
+                    right_arm_enabled,
+                )
+            elif (
+                any_arm_enabled
+                and left_ik_target is not None
+                and right_ik_target is not None
+            ):
                 target_positions = self.arm_ik.solve(
-                    left_wrist,
-                    right_wrist,
+                    left_ik_target,
+                    right_ik_target,
                     current_positions,
                     current_velocities,
                 )
+                target_positions = self.arm_hold.apply(
+                    target_positions,
+                    left_arm_enabled,
+                    right_arm_enabled,
+                )
+            elif any_controller_enabled:
+                target_positions = arm_hold_reference
 
         safe, reasons = self.safety_gate.evaluate(
             self.status,
             frame,
+            any_controller_enabled=any_controller_enabled,
+            controller_stream_healthy=controller_stream_healthy,
             current_positions=current_positions,
             target_positions=target_positions,
         )
         self._log_safety_changes(safe, reasons)
 
         if frame.controller.right_a_button:
+            if not self.last_right_a_pressed:
+                self.get_logger().warn(
+                    "Right A button pressed; holding arms and stopping locomotion"
+                )
+            self.last_right_a_pressed = True
+            self.calibration.reset("right_a_button")
+            self.arm_ik.reset(current_positions)
+            if self._can_publish_arm_hold(current_positions):
+                self._publish_arm_target(current_positions, stamp)
             self._publish_loco_stop(stamp)
-            self.get_logger().warn("Right A button pressed; teleop commands suppressed")
+            self.last_safe = False
             return
+        self.last_right_a_pressed = False
 
         if safe:
             if self.enable_arm and target_positions is not None:
                 self._publish_arm_target(target_positions, stamp)
             if self.enable_loco:
-                self._publish_loco_command(frame, stamp)
+                self._publish_loco_command(
+                    frame, stamp, left_enabled, right_enabled
+                )
         else:
+            if self.last_safe and self._can_publish_arm_hold(arm_hold_reference):
+                self.arm_ik.reset(current_positions)
+                self._publish_arm_target(arm_hold_reference, stamp)
             self._publish_loco_stop(stamp)
+        self.last_safe = safe
 
         if self.print_debug:
-            loco_debug_msg = self.loco_mapper.from_controller(frame.controller, stamp)
+            loco_debug_msg = self.loco_mapper.from_controller(
+                frame.controller, stamp, left_enabled, right_enabled
+            )
             self._debug_tick(
                 frame,
                 target_positions,
+                measured_pose_error,
+                left_enabled,
+                right_enabled,
                 safe,
                 reasons,
                 xr_debug,
@@ -378,8 +459,19 @@ class G1XRTeleopNode(Node):
         if not self.dry_run:
             self.arm_command_pub.publish(msg)
 
-    def _publish_loco_command(self, frame, stamp):
-        msg = self.loco_mapper.from_controller(frame.controller, stamp)
+    def _can_publish_arm_hold(self, current_positions):
+        return (
+            self.enable_arm
+            and self.status.lowstate_online
+            and current_positions is not None
+        )
+
+    def _publish_loco_command(
+        self, frame, stamp, left_enabled, right_enabled
+    ):
+        msg = self.loco_mapper.from_controller(
+            frame.controller, stamp, left_enabled, right_enabled
+        )
         if not self.dry_run:
             self.loco_command_pub.publish(msg)
         self.last_loco_allowed = True
@@ -414,10 +506,41 @@ class G1XRTeleopNode(Node):
             return not bool(xr_health.get("hand_stale", False))
         return not bool(xr_health.get("controller_stale", False))
 
+    def _measured_pose_error(
+        self,
+        current_positions,
+        left_target,
+        right_target,
+        left_enabled,
+        right_enabled,
+    ):
+        errors = self.arm_ik.pose_errors(
+            current_positions, left_target, right_target
+        )
+        if errors is None:
+            return None
+        return {
+            "left_position_m": (
+                round(errors["left_position_m"], 5) if left_enabled else None
+            ),
+            "left_rotation_rad": (
+                round(errors["left_rotation_rad"], 5) if left_enabled else None
+            ),
+            "right_position_m": (
+                round(errors["right_position_m"], 5) if right_enabled else None
+            ),
+            "right_rotation_rad": (
+                round(errors["right_rotation_rad"], 5) if right_enabled else None
+            ),
+        }
+
     def _debug_tick(
         self,
         frame,
         target_positions,
+        measured_pose_error,
+        left_enabled,
+        right_enabled,
         safe,
         reasons,
         xr_debug,
@@ -442,8 +565,12 @@ class G1XRTeleopNode(Node):
             f"lowstate={self.status.lowstate_online} "
             f"arm_state={self.arm_state.has_state} "
             f"target={'yes' if target_positions is not None else 'no'} "
+            f"enabled=[left={left_enabled},right={right_enabled}] "
+            f"gate={self.safety_gate.snapshot()} "
             f"arm_target={arm_target} "
             f"tracking={self.calibration.snapshot()} "
+            f"arm_hold={self.arm_hold.snapshot()} "
+            f"measured_pose_error={measured_pose_error} "
             f"ik={self.arm_ik.diagnostic_snapshot()} "
             f"left_trigger={frame.controller.left_trigger:.3f} "
             f"right_trigger={frame.controller.right_trigger:.3f} "
@@ -464,7 +591,7 @@ class G1XRTeleopNode(Node):
         )
 
     def _update_xr_health(self, frame, xr_debug):
-        if not self.get_parameter("enable_xr").value or not xr_debug:
+        if not self.get_parameter("enable_xr").value:
             self.xr_health = {
                 "stuck": False,
                 "camera_stale": False,
@@ -472,6 +599,27 @@ class G1XRTeleopNode(Node):
                 "hand_stale": False,
                 "head_pose_stale": False,
                 "controller_value_stale": False,
+                "controller_command_fresh": True,
+                "camera_delta": 0,
+                "controller_delta": 0,
+                "hand_delta": 0,
+                "camera_age_sec": None,
+                "controller_age_sec": None,
+                "hand_age_sec": None,
+                "head_pose_change_age_sec": None,
+                "controller_value_change_age_sec": None,
+            }
+            return self.xr_health
+
+        if not xr_debug:
+            self.xr_health = {
+                "stuck": False,
+                "camera_stale": False,
+                "controller_stale": True,
+                "hand_stale": False,
+                "head_pose_stale": False,
+                "controller_value_stale": False,
+                "controller_command_fresh": False,
                 "camera_delta": 0,
                 "controller_delta": 0,
                 "hand_delta": 0,
@@ -521,6 +669,19 @@ class G1XRTeleopNode(Node):
             stale[f"{prefix}_stale"] = is_stale
 
         value_health = self._update_xr_value_health(frame, now_sec)
+        controller_count = self.xr_event_counts["controller_events"]
+        controller_time = self.xr_event_times["controller_events"]
+        controller_age = (
+            None
+            if controller_time is None
+            else max(0.0, now_sec - controller_time)
+        )
+        controller_command_fresh = controller_stream_is_fresh(
+            frame.motion_ready,
+            controller_count,
+            controller_age,
+            self.xr_controller_command_timeout_sec,
+        )
         stuck = bool(
             frame.motion_ready
             and value_health["head_pose_stale"]
@@ -533,6 +694,7 @@ class G1XRTeleopNode(Node):
             **deltas,
             **ages,
             **value_health,
+            "controller_command_fresh": controller_command_fresh,
         }
         if stuck and not previous_stuck:
             self.get_logger().warn(

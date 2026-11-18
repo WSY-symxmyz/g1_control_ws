@@ -11,12 +11,26 @@ class LocoCommandMapper:
         self.duration_sec = float(duration_sec)
         self.continuous = bool(continuous)
 
-    def from_controller(self, controller, stamp):
+    def from_controller(
+        self, controller, stamp, left_enabled=True, right_enabled=True
+    ):
         msg = LocoCommand()
         msg.header.stamp = stamp
-        msg.vx = -self._axis(controller.left_thumbstick[1]) * self.max_vx
-        msg.vy = -self._axis(controller.left_thumbstick[0]) * self.max_vy
-        msg.omega = -self._axis(controller.right_thumbstick[0]) * self.max_omega
+        msg.vx = (
+            -self._axis(controller.left_thumbstick[1]) * self.max_vx
+            if left_enabled
+            else 0.0
+        )
+        msg.vy = (
+            -self._axis(controller.left_thumbstick[0]) * self.max_vy
+            if left_enabled
+            else 0.0
+        )
+        msg.omega = (
+            -self._axis(controller.right_thumbstick[0]) * self.max_omega
+            if right_enabled
+            else 0.0
+        )
         msg.duration = self._duration(self.duration_sec)
         msg.continuous = self.continuous
         msg.enable = True

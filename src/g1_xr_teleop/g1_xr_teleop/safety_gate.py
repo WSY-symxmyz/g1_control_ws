@@ -1,16 +1,86 @@
 import math
 
 
-class SafetyGate:
-    def __init__(self, require_deadman=True, deadman_source="right_trigger",
-                 deadman_threshold=0.2, max_abs_joint_step_rad=0.2):
-        self.require_deadman = bool(require_deadman)
-        self.deadman_source = str(deadman_source)
-        self.deadman_threshold = float(deadman_threshold)
-        self.max_abs_joint_step_rad = float(max_abs_joint_step_rad)
-        self.last_loco_allowed = False
+def controller_stream_is_fresh(
+    motion_ready,
+    event_count,
+    event_age_sec,
+    timeout_sec,
+):
+    try:
+        event_count = int(event_count)
+        event_age_sec = float(event_age_sec)
+        timeout_sec = float(timeout_sec)
+    except (TypeError, ValueError):
+        return False
+    return bool(
+        motion_ready
+        and event_count > 0
+        and math.isfinite(event_age_sec)
+        and event_age_sec >= 0.0
+        and math.isfinite(timeout_sec)
+        and timeout_sec > 0.0
+        and event_age_sec <= timeout_sec
+    )
 
-    def evaluate(self, status, frame, current_positions=None, target_positions=None):
+
+class SafetyGate:
+    def __init__(
+        self,
+        require_deadman=True,
+        squeeze_threshold=0.2,
+        max_abs_joint_step_rad=0.2,
+    ):
+        self.require_deadman = bool(require_deadman)
+        self.squeeze_threshold = float(squeeze_threshold)
+        self.max_abs_joint_step_rad = float(max_abs_joint_step_rad)
+        self._rearm_required = {"left": False, "right": False}
+        self._raw_pressed = {"left": False, "right": False}
+        self._stream_healthy = True
+        if not 0.0 <= self.squeeze_threshold <= 1.0:
+            raise ValueError("squeeze_threshold must be in [0.0, 1.0]")
+
+    def controller_enables(self, controller, stream_healthy=True):
+        self._stream_healthy = bool(stream_healthy)
+        if not self._stream_healthy:
+            if self.require_deadman:
+                self._rearm_required = {"left": True, "right": True}
+            return False, False
+
+        if not self.require_deadman:
+            return True, True
+
+        self._raw_pressed = {
+            "left": (
+                False
+                if controller is None
+                else self._squeeze_pressed(controller.left_squeeze)
+            ),
+            "right": (
+                False
+                if controller is None
+                else self._squeeze_pressed(controller.right_squeeze)
+            ),
+        }
+        enabled = {}
+        for side in ("left", "right"):
+            if self._rearm_required[side]:
+                if not self._raw_pressed[side]:
+                    self._rearm_required[side] = False
+                enabled[side] = False
+            else:
+                enabled[side] = self._raw_pressed[side]
+        return enabled["left"], enabled["right"]
+
+    def evaluate(
+        self,
+        status,
+        frame,
+        any_controller_enabled=False,
+        controller_stream_healthy=True,
+        current_positions=None,
+        target_positions=None,
+    ):
         reasons = []
         if status is None:
             reasons.append("controller status unavailable")
@@ -22,9 +92,14 @@ class SafetyGate:
         elif not frame.motion_ready:
             reasons.append("XR motion data not ready")
 
-        if self.require_deadman and frame is not None:
-            if not self._deadman_pressed(frame.controller):
-                reasons.append("deadman not pressed")
+        if not controller_stream_healthy:
+            reasons.append("XR controller command stream stale")
+        elif self.require_deadman and not any_controller_enabled:
+            if self.rearm_required_sides():
+                sides = ",".join(self.rearm_required_sides())
+                reasons.append(f"release squeeze to re-arm: {sides}")
+            else:
+                reasons.append("left/right squeeze not pressed")
 
         if target_positions is not None:
             if any(not math.isfinite(float(value)) for value in target_positions):
@@ -41,32 +116,23 @@ class SafetyGate:
 
         return len(reasons) == 0, reasons
 
-    def deadman_pressed(self, controller):
-        if not self.require_deadman:
-            return True
-        if controller is None:
+    def rearm_required_sides(self):
+        return [
+            side
+            for side in ("left", "right")
+            if self._rearm_required[side]
+        ]
+
+    def snapshot(self):
+        return {
+            "stream_healthy": self._stream_healthy,
+            "raw_pressed": dict(self._raw_pressed),
+            "rearm_required": dict(self._rearm_required),
+        }
+
+    def _squeeze_pressed(self, value):
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
             return False
-        return self._deadman_pressed(controller)
-
-    def _deadman_pressed(self, controller):
-        if self.deadman_source == "right_trigger":
-            return self._trigger_pressed(controller.right_trigger)
-        if self.deadman_source == "left_trigger":
-            return self._trigger_pressed(controller.left_trigger)
-        if self.deadman_source == "right_squeeze":
-            return controller.right_squeeze >= self.deadman_threshold
-        if self.deadman_source == "left_squeeze":
-            return controller.left_squeeze >= self.deadman_threshold
-        if self.deadman_source == "right_thumbstick":
-            return controller.right_thumbstick_pressed
-        if self.deadman_source == "left_thumbstick":
-            return controller.left_thumbstick_pressed
-        return False
-
-    def _trigger_pressed(self, value):
-        value = float(value)
-        # Unitree TeleVuer reports trigger depth as 10.0 when released and 0.0
-        # when fully pressed. Keep the safety decision aligned with that
-        # convention because this package currently consumes TeleVuer output.
-        normalized = max(0.0, min(1.0, (10.0 - value) / 10.0))
-        return normalized >= self.deadman_threshold
+        return math.isfinite(value) and value >= self.squeeze_threshold

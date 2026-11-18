@@ -57,6 +57,11 @@ def generate_launch_description():
                 default_value="relative_clutch",
                 description="Arm mapping: relative_clutch or unitree_absolute.",
             ),
+            DeclareLaunchArgument(
+                "print_debug",
+                default_value="false",
+                description="Print detailed one-Hz XR, IK, and tracking diagnostics.",
+            ),
             Node(
                 package="g1_xr_teleop",
                 executable="xr_teleop_node",
@@ -75,6 +80,7 @@ def generate_launch_description():
                         "arm_tracking_mode": LaunchConfiguration(
                             "arm_tracking_mode"
                         ),
+                        "print_debug": LaunchConfiguration("print_debug"),
                     },
                 ],
             ),

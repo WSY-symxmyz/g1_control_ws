@@ -4,9 +4,10 @@ import numpy as np
 
 
 class CalibrationState:
-    """Map Unitree-normalized XR wrist poses into robot IK targets."""
+    """Map each Unitree-normalized XR wrist pose into an independently gated target."""
 
     MODES = ("unitree_absolute", "relative_clutch")
+    SIDES = ("left", "right")
 
     def __init__(
         self,
@@ -24,13 +25,7 @@ class CalibrationState:
         if self.position_scale < 0.0 or self.rotation_scale < 0.0:
             raise ValueError("Arm tracking scales must be non-negative")
 
-        self.state = "disarmed"
-        self.capture_count = 0
-        self.last_event = "initialized"
-        self._left_xr_anchor = None
-        self._right_xr_anchor = None
-        self._left_robot_anchor = None
-        self._right_robot_anchor = None
+        self._sides = {side: self._new_side_state() for side in self.SIDES}
 
     def update(
         self,
@@ -38,79 +33,99 @@ class CalibrationState:
         right_xr_pose,
         left_robot_pose,
         right_robot_pose,
-        engaged,
+        left_engaged,
+        right_engaged,
         motion_ready,
         stream_healthy=True,
     ):
-        if not engaged:
-            self.reset("deadman_released")
-            return None, None, False
         if not motion_ready:
             self.reset("xr_motion_not_ready")
-            return None, None, False
+            return None, None, {"left": False, "right": False}
         if not stream_healthy:
             self.reset("xr_stream_unhealthy")
-            return None, None, False
+            return None, None, {"left": False, "right": False}
 
-        left_xr = self._validated_pose(left_xr_pose)
-        right_xr = self._validated_pose(right_xr_pose)
-        if left_xr is None or right_xr is None:
-            self.reset("invalid_xr_pose")
-            return None, None, False
-
-        if self.mode == "unitree_absolute":
-            self.state = "absolute_tracking"
-            self.last_event = "tracking"
-            return left_xr, right_xr, False
-
-        left_robot = self._validated_pose(left_robot_pose)
-        right_robot = self._validated_pose(right_robot_pose)
-        if left_robot is None or right_robot is None:
-            self.reset("robot_pose_unavailable")
-            return None, None, False
-
-        captured = False
-        if not self.calibrated:
-            self._left_xr_anchor = left_xr
-            self._right_xr_anchor = right_xr
-            self._left_robot_anchor = left_robot
-            self._right_robot_anchor = right_robot
-            self.capture_count += 1
-            self.state = "relative_tracking"
-            self.last_event = "anchors_captured"
-            captured = True
-
-        return (
-            self._relative_target(
-                left_xr, self._left_xr_anchor, self._left_robot_anchor
-            ),
-            self._relative_target(
-                right_xr, self._right_xr_anchor, self._right_robot_anchor
-            ),
-            captured,
+        left_target, left_captured = self._update_side(
+            "left", left_xr_pose, left_robot_pose, left_engaged
         )
-
-    @property
-    def calibrated(self):
-        return self._left_xr_anchor is not None
+        right_target, right_captured = self._update_side(
+            "right", right_xr_pose, right_robot_pose, right_engaged
+        )
+        return left_target, right_target, {
+            "left": left_captured,
+            "right": right_captured,
+        }
 
     def reset(self, event="reset"):
-        had_state = self.state != "disarmed" or self.calibrated
-        self.state = "disarmed"
-        self._left_xr_anchor = None
-        self._right_xr_anchor = None
-        self._left_robot_anchor = None
-        self._right_robot_anchor = None
-        if had_state or self.last_event != event:
-            self.last_event = event
+        for side in self.SIDES:
+            self._reset_side(side, event)
 
     def snapshot(self):
         return {
             "mode": self.mode,
-            "state": self.state,
-            "calibrated": self.calibrated,
-            "capture_count": self.capture_count,
-            "last_event": self.last_event,
+            **{
+                side: {
+                    "state": self._sides[side]["state"],
+                    "calibrated": self._sides[side]["xr_anchor"] is not None,
+                    "capture_count": self._sides[side]["capture_count"],
+                    "last_event": self._sides[side]["last_event"],
+                }
+                for side in self.SIDES
+            },
+        }
+
+    def _update_side(self, side, xr_pose, robot_pose, engaged):
+        if not engaged:
+            self._reset_side(side, "squeeze_released")
+            return None, False
+
+        xr_value = self._validated_pose(xr_pose)
+        if xr_value is None:
+            self._reset_side(side, "invalid_xr_pose")
+            return None, False
+
+        state = self._sides[side]
+        if self.mode == "unitree_absolute":
+            started = state["state"] != "absolute_tracking"
+            state["state"] = "absolute_tracking"
+            state["last_event"] = "tracking"
+            return xr_value, started
+
+        robot_value = self._validated_pose(robot_pose)
+        if robot_value is None:
+            self._reset_side(side, "robot_pose_unavailable")
+            return None, False
+
+        captured = False
+        if state["xr_anchor"] is None:
+            state["xr_anchor"] = xr_value
+            state["robot_anchor"] = robot_value
+            state["capture_count"] += 1
+            state["state"] = "relative_tracking"
+            state["last_event"] = "anchor_captured"
+            captured = True
+
+        return self._relative_target(
+            xr_value, state["xr_anchor"], state["robot_anchor"]
+        ), captured
+
+    def _reset_side(self, side, event):
+        state = self._sides[side]
+        had_state = state["state"] != "disarmed" or state["xr_anchor"] is not None
+        state["state"] = "disarmed"
+        state["xr_anchor"] = None
+        state["robot_anchor"] = None
+        if had_state or state["last_event"] != event:
+            state["last_event"] = event
+
+    @staticmethod
+    def _new_side_state():
+        return {
+            "state": "disarmed",
+            "capture_count": 0,
+            "last_event": "initialized",
+            "xr_anchor": None,
+            "robot_anchor": None,
         }
 
     def _relative_target(self, current_xr, xr_anchor, robot_anchor):

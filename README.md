@@ -45,18 +45,22 @@ The block is safe before the first build because it only sources
 
 ## Workspace Layout
 
-The workspace currently contains two ROS 2 packages:
+The workspace currently contains three ROS 2 packages:
 
 - `g1_control_msgs`
   - custom ROS 2 messages and services used by the unified control interface
 - `g1_control_interface`
   - the runtime node, arm controller, locomotion controller, and launch/config
     files
+- `g1_xr_teleop`
+  - Meta Quest WebXR input, dual-arm optimization IK, independent controller
+    safety gates, and arm/locomotion teleoperation mapping
 
 Important directories:
 
 - `src/g1_control_msgs`
 - `src/g1_control_interface`
+- `src/g1_xr_teleop`
 - `install/setup.bash`
 - `src/g1_control_interface/config`
 - `src/g1_control_interface/launch`
@@ -131,6 +135,10 @@ source ./setup.sh
 cd g1_control_ws
 colcon build
 ```
+
+`g1_xr_teleop` uses a dedicated Python venv for Pinocchio, SciPy, and Vuer.
+When building that package, follow its linked README and invoke colcon through
+the active venv interpreter.
 
 After a successful build:
 
@@ -525,7 +533,8 @@ Current limitations:
 
 For long-term use, the following additions are recommended:
 
-- a teleoperation node for keyboard or joystick input
+- quantitative XR target, command, and measured-pose recording
+- gripper integration and hand retargeting
 - a Python client library for testing and training scripts
 - a command arbitration layer for multiple command sources
 - a dedicated emergency-stop path
@@ -537,3 +546,5 @@ For long-term use, the following additions are recommended:
 This workspace is intended to be used together with the existing Unitree ROS 2
 repository content. Please review and follow the license terms of the upstream
 Unitree packages and any local modifications in this repository.
+
+有关 tele operation 的部分参阅 [g1_xr_teleop README](src/g1_xr_teleop/README.md)。

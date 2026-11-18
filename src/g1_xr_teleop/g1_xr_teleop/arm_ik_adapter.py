@@ -55,6 +55,19 @@ class ArmIKAdapter:
         if self.ik is not None and hasattr(self.ik, "reset"):
             self.ik.reset(current_q)
 
+    def pose_errors(self, q, left_target, right_target):
+        if self.ik is None or not hasattr(self.ik, "pose_errors"):
+            return None
+        if q is None or left_target is None or right_target is None:
+            return None
+        try:
+            return self.ik.pose_errors(q, left_target, right_target)
+        except Exception as exc:
+            self.logger.error(
+                f"Arm pose error calculation failed: {type(exc).__name__}: {exc}"
+            )
+            return None
+
     def _initialize_ik(self):
         if self.backend == "native_optimization":
             from g1_xr_teleop.native_optimization_ik import NativeOptimizationIK

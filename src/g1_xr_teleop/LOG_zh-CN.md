@@ -74,3 +74,24 @@
 - 对数值变化的 `arm target jump` 安全原因进行类别归一，避免同类跳变数值每帧变化时重复刷屏；首次出现和状态变化仍会记录。
 - 新增标定状态机与统一向量限速测试，源码环境测试结果为 `10 passed`。
 - 相对离合捕获锚点的首个控制周期直接保持当前实测关节角，不运行带正则项的 IK，从控制输出层保证捕获瞬间不产生姿态跳变。
+
+## 2026-07-21
+
+- 将单一 `right_trigger` deadman 改为左右 controller squeeze 独立安全门：左 squeeze 仅使能左腕和左摇杆平移，右 squeeze 仅使能右腕和右摇杆旋转；左右 trigger 保留给后续 gripper。
+- 将相对离合状态改为左右侧独立锚点、状态和捕获计数；单侧释放或位姿无效不会清除或阻断另一侧。
+- 双臂 IK 仍使用完整关节向量求解，但最终命令强制用实测关节角覆盖未使能侧，避免正则项或滤波历史带动未授权手臂。
+- locomotion mapper 新增分侧门控：左 squeeze 控制 `vx/vy`，右 squeeze 控制 `omega`，释放任一侧立即将对应速度分量归零。
+- 删除已不再使用的 `deadman_source`、trigger deadman 归一化和多来源 deadman 分支，新增 `squeeze_threshold`。
+- 安全门从开启变为关闭时主动发布一次当前实测关节保持命令并重置 IK；右 A 按住时持续保持实测手臂位置并停止 locomotion，避免停止上游发送后机器人继续追踪旧目标。
+- launch 新增 `print_debug` 外部参数，默认 `false`；正式 teleop 不再输出每秒完整诊断，调试时可显式启用。
+- debug 新增 `measured_pose_error`，通过实测关节正运动学计算左右腕相对当前 XR 目标的位置误差和旋转误差；未使能侧显示 `None`。
+- 重写英文 README，补充 venv 与固定依赖安装、HTTPS 证书、双网卡/IP/Quest URL、构建启动、launch 参数、按键映射、追踪模式、误差解释和已完成调试阶段。
+- 在 `g1_control_ws/README.md` 末尾新增 tele operation 文档链接。
+
+## 2026-07-23
+
+- 修复单侧 squeeze 松开后对应手臂继续漂移的问题。原实现每周期使用最新实测关节角覆盖未使能侧，底层残余运动会被连续采纳为新的保持目标。
+- 新增左右独立的 release-edge hold latch：squeeze 从按下变为松开时只记录一次该侧实测关节角，并持续发送固定目标；重新按下后才清除锁存。
+- debug 日志新增 `arm_hold`，用于检查每侧是否已经锁存以及实际锁存的关节目标。
+- 新增 `xr_controller_command_timeout_sec` 控制安全超时，默认 `0.25 s`。controller event 超时后，即使缓存的 squeeze 和摇杆仍为非零，也会关闭双侧 arm/loco 授权并发送停止命令。
+- 新增左右独立的恢复再使能状态。XR controller event 恢复后，必须先观察到对应 squeeze 松开，随后再次按下才允许该侧恢复控制，避免网络恢复后自动继续旧动作。

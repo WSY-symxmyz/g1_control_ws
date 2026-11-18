@@ -21,7 +21,12 @@ setup(
         (os.path.join("share", package_name, "config"), glob("config/*.yaml")),
         (os.path.join("share", package_name, "launch"), glob("launch/*.launch.py")),
     ],
-    install_requires=["setuptools", "numpy", "scipy", "pin>=3.3,<4"],
+    install_requires=[
+        "setuptools<80",
+        "numpy==2.2.6",
+        "scipy==1.15.3",
+        "pin==3.3.1",
+    ],
     extras_require={"test": ["pytest"]},
     zip_safe=False,
     maintainer="asanolab",
