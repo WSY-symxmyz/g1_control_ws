@@ -14,6 +14,8 @@ def main():
     parser.add_argument("--arm-model", choices=("G1ARM5", "G1ARM7"), default="G1ARM5")
     parser.add_argument("--samples", type=int, default=200)
     parser.add_argument("--rate-hz", type=float, default=30.0)
+    from g1_changer_description import CONFIGS
+    parser.add_argument("--urdf-model", choices=CONFIGS, default="both")
     args = parser.parse_args()
 
     if args.samples < 1 or args.rate_hz <= 0.0:
@@ -21,6 +23,7 @@ def main():
 
     ik = NativeOptimizationIK(
         args.arm_model,
+        urdf_model=args.urdf_model,
         max_output_step_rad=0.0,
         filter_weights=(1.0,),
     )

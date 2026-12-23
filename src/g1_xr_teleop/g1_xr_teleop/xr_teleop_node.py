@@ -1,4 +1,8 @@
 import math
+import os
+from g1_changer_description import COMMAND_NAMES, grippers
+import time
+from functools import partial
 import traceback
 
 import rclpy
@@ -12,6 +16,9 @@ from g1_control_msgs.msg import (
     LocoCommand,
 )
 
+from unitree_go.msg import MotorCmd, MotorCmds, MotorStates
+
+from .gripper_control import GripperControl, requested_openings
 from .arm_command_mapper import ArmCommandMapper
 from .arm_hold_state import ArmHoldState
 from .arm_ik_adapter import ArmIKAdapter
@@ -27,12 +34,34 @@ class G1XRTeleopNode(Node):
         super().__init__("g1_xr_teleop_node")
         self._declare_parameters()
 
-        self.dry_run = self.get_parameter("dry_run").value
+        if "dry_run" in self._parameter_overrides:
+            raise ValueError("dry_run was removed. Use simulation:=true for MuJoCo")
+        self.simulation = self.get_parameter("simulation").value
+        if type(self.simulation) is not bool:
+            raise ValueError("simulation must be boolean")
+        prefix = "/g1_sim" if self.simulation else ""
+        self.urdf_model = self.get_parameter("urdf_model").value
+        self.tool_sides = grippers(self.urdf_model)
+        self.feedback_at = self.status_at = -math.inf
+        self.gravity = None
+        self.grippers = {}
         self.enable_arm = self.get_parameter("enable_arm").value
-        self.enable_loco = self.get_parameter("enable_loco").value
+        self.enable_loco = not self.simulation and self.get_parameter("enable_loco").value
         self.print_debug = self.get_parameter("print_debug").value
         self.arm_model = self.get_parameter("arm_model").value
         self.arm_joint_names = self._arm_joint_names()
+
+        if self.simulation and self.arm_model != "G1ARM5":
+            raise ValueError("The six simulation models require G1ARM5")
+        self.gravity_reference = self.get_parameter("gravity_reference").value
+        self.gravity_scale = self.get_parameter("gravity_scale").value
+        if self.gravity_reference not in ("actual", "target") or not 0 <= self.gravity_scale <= 1:
+            raise ValueError("Invalid gravity reference or scale")
+        if not self.simulation and self.get_parameter("gravity_compensation").value:
+            from g1_changer_description.arms import Gravity
+            if self.arm_model != "G1ARM5" or tuple(self.arm_joint_names) != COMMAND_NAMES:
+                raise ValueError("Gravity requires standard G1ARM5 order")
+            self.gravity = Gravity(self.urdf_model)
 
         arm_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -40,18 +69,21 @@ class G1XRTeleopNode(Node):
             reliability=ReliabilityPolicy.BEST_EFFORT,
         )
         self.arm_command_pub = self.create_publisher(
-            ArmJointCommand, "/g1/command/arm_joints", arm_qos
+            ArmJointCommand, prefix + "/g1/command/arm_joints", arm_qos
         )
-        self.loco_command_pub = self.create_publisher(LocoCommand, "/g1/command/loco", 10)
+        self.loco_command_pub = (
+            self.create_publisher(LocoCommand, "/g1/command/loco", 10)
+            if self.enable_loco else None
+        )
         self.arm_state_sub = self.create_subscription(
             ArmJointState,
-            "/g1/state/arm",
+            prefix + "/g1/state/arm",
             self._on_arm_state,
             10,
         )
         self.status_sub = self.create_subscription(
             ControllerStatusMsg,
-            "/g1/state/controller_status",
+            prefix + "/g1/state/controller_status",
             self._on_status,
             10,
         )
@@ -133,10 +165,25 @@ class G1XRTeleopNode(Node):
         self.arm_ik = self._make_arm_ik()
 
         period = 1.0 / float(self.get_parameter("control_rate_hz").value)
+        if self.get_parameter("enable_gripper").value:
+            self.grippers = {side: GripperControl() for side in self.tool_sides}
+            self.gripper_publishers = {}
+            self.gripper_debug_time = 0.0
+            for side in self.grippers:
+                self.create_subscription(MotorStates, f"{prefix}/dex1/{side}/state",
+                                         partial(self._gripper_feedback, side), arm_qos)
+                self.gripper_publishers[side] = self.create_publisher(
+                        MotorCmds, f"{prefix}/dex1/{side}/cmd", arm_qos)
+            self.gripper_timer = self.create_timer(period, self._gripper_tick)
+        self.record = None
+        path = os.getenv("G1_SIM_SESSION")
+        if self.simulation and path and self.arm_model == "G1ARM5":
+            from .session_log import SessionLog
+            self.record = SessionLog(path, self.urdf_model)
         self.timer = self.create_timer(period, self._on_timer)
         self.get_logger().info(
             "g1_xr_teleop started "
-            f"(dry_run={self.dry_run}, enable_xr={self.get_parameter('enable_xr').value}, "
+            f"(simulation={self.simulation}, urdf={self.urdf_model}, enable_xr={self.get_parameter('enable_xr').value}, "
             f"enable_ik={self.get_parameter('enable_ik').value}, arm_model={self.arm_model}, "
             f"arm_tracking_mode={self.calibration.mode})"
         )
@@ -146,10 +193,19 @@ class G1XRTeleopNode(Node):
             self.xr_input.close()
         except Exception:
             self.get_logger().warn("Failed to close XR input adapter")
+        if self.record:
+            self.record.close()
         super().destroy_node()
 
     def _declare_parameters(self):
-        self.declare_parameter("dry_run", True)
+        self.declare_parameter("simulation", True)
+        self.declare_parameter("xr_backend", "webxr")
+        self.declare_parameter("xr_transport", "usb")
+        self.declare_parameter("quest_serial", "")
+        self.declare_parameter("urdf_model", "both")
+        self.declare_parameter("gravity_compensation", False)
+        self.declare_parameter("gravity_reference", "actual")
+        self.declare_parameter("gravity_scale", 1.0)
         self.declare_parameter("control_rate_hz", 30.0)
         self.declare_parameter("input_mode", "controller")
         self.declare_parameter("display_mode", "pass-through")
@@ -169,9 +225,10 @@ class G1XRTeleopNode(Node):
         self.declare_parameter("ik_max_position_error_m", 0.30)
         self.declare_parameter("ik_max_rotation_error_rad", 2.0)
         self.declare_parameter("ik_filter_weights", [0.4, 0.3, 0.2, 0.1])
-        self.declare_parameter("arm_tracking_mode", "relative_clutch")
+        self.declare_parameter("arm_tracking_mode", "relative")
         self.declare_parameter("arm_position_scale", 1.0)
         self.declare_parameter("arm_rotation_scale", 1.0)
+        self.declare_parameter("enable_gripper", False)
         self.declare_parameter("enable_arm", True)
         self.declare_parameter("enable_loco", True)
         self.declare_parameter("require_deadman", True)
@@ -223,6 +280,18 @@ class G1XRTeleopNode(Node):
         )
 
     def _make_xr_input(self):
+        backend = self.get_parameter("xr_backend").value
+        if backend not in ("native", "passthrough", "webxr"):
+            raise ValueError("Unknown XR backend")
+        if backend in ("native", "passthrough"):
+            if not self.simulation or self.get_parameter("input_mode").value != "controller":
+                raise ValueError("Native Quest is limited to simulated controller input")
+            if self.get_parameter("enable_xr").value:
+                from .native_input import NativeInput
+                self.get_logger().info("Native Quest: head-relative poses, release both grips to arm")
+                return NativeInput(self.get_parameter("xr_transport").value,
+                                   self.get_parameter("quest_serial").value,
+                                   self.xr_controller_command_timeout_sec, backend)
         return XRInputAdapter(
             self.get_parameter("enable_xr").value,
             self.get_parameter("input_mode").value,
@@ -238,6 +307,7 @@ class G1XRTeleopNode(Node):
             self.get_logger(),
             self.get_parameter("ik_backend").value,
             {
+                "urdf_model": self.urdf_model,
                 "position_weight": self.get_parameter("ik_position_weight").value,
                 "regularization_weight": self.get_parameter(
                     "ik_regularization_weight"
@@ -266,6 +336,7 @@ class G1XRTeleopNode(Node):
         return list(self.get_parameter("g1arm7_joint_names").value)
 
     def _on_arm_state(self, msg):
+        self.feedback_at = time.monotonic()
         self.arm_state = ArmState(
             joint_names=list(msg.joint_names),
             positions=list(msg.positions),
@@ -273,7 +344,13 @@ class G1XRTeleopNode(Node):
             has_state=bool(msg.has_state),
         )
 
+        if self.record and msg.has_state:
+            stamp = msg.header.stamp
+            self.record.write(state=stamp.sec + stamp.nanosec*1e-9,
+                              q=self._current_positions_for_ik())
+
     def _on_status(self, msg):
+        self.status_at = time.monotonic()
         self.status = ControllerStatus(
             lowstate_online=bool(msg.lowstate_online),
             arm_control_active=bool(msg.arm_control_active),
@@ -284,6 +361,31 @@ class G1XRTeleopNode(Node):
             message=str(msg.message),
         )
 
+    def _gripper_feedback(self, side, msg):
+        position = msg.states[0].q if len(msg.states) == 1 else math.nan
+        self.grippers[side].feedback(position, time.monotonic())
+
+    def _gripper_tick(self):
+        sample = self.xr_input.gripper_sample()
+        now = time.monotonic()
+        openings = requested_openings(sample, now, self.xr_controller_command_timeout_sec,
+                                     self.safety_gate.squeeze_threshold)
+        debug = self.print_debug and now - self.gripper_debug_time >= 1.0
+        for side, opening in zip(("left", "right"), openings):
+            if side not in self.grippers:
+                continue
+            control = self.grippers[side]
+            command = control.step(now, opening)
+            if command is not None:
+                motor = MotorCmd(mode=1, q=command, kp=5.0, kd=0.05)
+                self.gripper_publishers[side].publish(MotorCmds(cmds=[motor]))
+            if debug:
+                self.get_logger().info(
+                    f"gripper {side}: opening={opening} measured={control.position} "
+                    f"desired={control.desired} command={command}")
+        if debug:
+            self.gripper_debug_time = now
+
     def _on_timer(self):
         try:
             self._tick()
@@ -291,11 +393,17 @@ class G1XRTeleopNode(Node):
             self.get_logger().error(traceback.format_exc())
 
     def _tick(self):
+        now = time.monotonic()
+        if now - self.feedback_at > .25:
+            self.arm_state.has_state = False
+        if now - self.status_at > .5:
+            self.status.lowstate_online = False
         frame = self.xr_input.get_frame()
         stamp = self.get_clock().now().to_msg()
         xr_debug = self.xr_input.debug_snapshot()
         xr_health = self._update_xr_health(frame, xr_debug)
 
+        left_wrist = right_wrist = None
         target_positions = None
         measured_pose_error = None
         current_positions = self._current_positions_for_ik()
@@ -324,6 +432,11 @@ class G1XRTeleopNode(Node):
                 motion_ready=frame.motion_ready,
                 stream_healthy=self._arm_xr_stream_healthy(xr_health),
             )
+            if self.calibration.mode == "absolute" and self.arm_model == "G1ARM5":
+                # XR reports wrist orientation. Dex TCP has a half turn about local X.
+                for side, pose in zip(("left", "right"), (left_wrist, right_wrist)):
+                    if side in self.tool_sides and pose is not None:
+                        pose[:3, 1:3] *= -1
             left_arm_enabled = left_enabled and left_wrist is not None
             right_arm_enabled = right_enabled and right_wrist is not None
             any_arm_enabled = left_arm_enabled or right_arm_enabled
@@ -388,6 +501,19 @@ class G1XRTeleopNode(Node):
             target_positions=target_positions,
         )
         self._log_safety_changes(safe, reasons)
+        if self.record:
+            active = safe and not frame.controller.right_a_button and target_positions is not None
+            self.record.write(
+                tick=stamp.sec + stamp.nanosec*1e-9,
+                compute_ms=(time.monotonic()-now)*1000,
+                events=xr_debug.get("controller_events"), fresh=controller_stream_healthy,
+                grip=[float(frame.controller.left_squeeze), float(frame.controller.right_squeeze)],
+                trigger=[float(frame.controller.left_trigger), float(frame.controller.right_trigger)],
+                gripper={side: ctrl.position for side, ctrl in self.grippers.items()},
+                stop=bool(frame.controller.right_a_button), reasons=list(reasons),
+                targets=[pose.tolist() if active and pose is not None else None
+                         for pose in (left_wrist, right_wrist)],
+                command=list(target_positions) if active else None)
 
         if frame.controller.right_a_button:
             if not self.last_right_a_pressed:
@@ -456,8 +582,18 @@ class G1XRTeleopNode(Node):
             self.get_logger().warn("Arm target shape is invalid; command skipped")
             return
         msg = self.arm_mapper.from_joint_targets(positions, stamp)
-        if not self.dry_run:
-            self.arm_command_pub.publish(msg)
+        if self.gravity is not None:
+            measured = self._current_positions_for_ik()
+            if measured is None or not self.status.lowstate_online:
+                return
+            ref = measured if self.gravity_reference == "actual" else positions
+            fingers = {}
+            for name in self.gravity.sliders:
+                control = self.grippers.get(name.split("_")[0])
+                if control and time.monotonic() - control.feedback_time <= .25:
+                    fingers[name] = .040003886 * (min(5.4, max(0., control.position)) / 5.4)
+            msg.feedforward_torques = (self.gravity_scale * self.gravity.compute(ref, fingers)).tolist()
+        self.arm_command_pub.publish(msg)
 
     def _can_publish_arm_hold(self, current_positions):
         return (
@@ -472,7 +608,7 @@ class G1XRTeleopNode(Node):
         msg = self.loco_mapper.from_controller(
             frame.controller, stamp, left_enabled, right_enabled
         )
-        if not self.dry_run:
+        if self.loco_command_pub is not None:
             self.loco_command_pub.publish(msg)
         self.last_loco_allowed = True
 
@@ -480,7 +616,7 @@ class G1XRTeleopNode(Node):
         if not self.enable_loco or not self.last_loco_allowed:
             return
         msg = self.loco_mapper.stop_command(stamp)
-        if not self.dry_run:
+        if self.loco_command_pub is not None:
             self.loco_command_pub.publish(msg)
         self.last_loco_allowed = False
 
@@ -811,8 +947,8 @@ def main(args=None):
     node = G1XRTeleopNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()

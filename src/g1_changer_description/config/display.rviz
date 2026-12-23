@@ -1,0 +1,31 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Fixed Frame: pelvis
+    Background Color: 35; 40; 48
+  Displays:
+    - Class: rviz_default_plugins/RobotModel
+      Name: G1
+      Enabled: true
+      Value: true
+      Description Source: Topic
+      Description Topic:
+        Value: /g1_preview/robot_description
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Depth: 1
+      Visual Enabled: true
+      Collision Enabled: false
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 2.2
+      Pitch: 0.18
+      Yaw: 0.65
+      Focal Point:
+        X: 0.06
+        Y: 0
+        Z: -0.10

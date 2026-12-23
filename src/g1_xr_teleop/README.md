@@ -72,6 +72,7 @@ Install the versions used by the tested environment:
 
 ```bash
 python3 -m pip install \
+  "mujoco==3.3.7" \
   "numpy==2.2.6" \
   "scipy==1.15.3" \
   "pin==3.3.1" \
@@ -231,7 +232,7 @@ ros2 run g1_xr_teleop ik_offline_check \
 ## Start Quest XR
 
 1. Activate the venv and source `~/unitree_ros2/setup.sh`.
-2. Launch with `enable_xr:=true`; keep `dry_run:=true` for a first deployment.
+2. Launch with `enable_xr:=true`; keep `simulation:=true` for a first deployment.
 3. Check that the current process owns port 8012:
 
    ```bash
@@ -260,38 +261,11 @@ restarting.
 
 ## Run
 
-Start the robot interface first in one terminal:
-
-```bash
-cd ~/unitree_ros2
-source ./setup.sh
-ros2 launch g1_control_interface g1_control_interface.launch.py \
-  arm_model:=G1ARM5
-```
-
-Verify:
-
-```bash
-ros2 topic echo /g1/state/controller_status
-ros2 topic echo /g1/state/arm
-```
-
-Start a detailed dry-run in another venv-enabled terminal:
-
-```bash
-ros2 launch g1_xr_teleop g1_xr_teleop.launch.py \
-  arm_model:=G1ARM5 \
-  arm_tracking_mode:=relative_clutch \
-  enable_xr:=true \
-  enable_ik:=true \
-  enable_arm:=true \
-  enable_loco:=false \
-  dry_run:=true \
-  print_debug:=true
-```
-
-After dry-run validation, publish commands with `dry_run:=false`. Keep
-locomotion disabled until arm behavior is independently verified.
+Follow the [MuJoCo startup instructions](../../README.md#mujoco-and-quest).
+The default launch starts a simulator with isolated topics under `/g1_sim`.
+The unprefixed topics listed above apply to hardware only. The simulation
+launch overrides the XR timer to 60 Hz and the IK output step to 0.16 rad.
+Hardware retains the original 30 Hz and 0.10 rad defaults.
 
 ## Launch Arguments
 
@@ -300,14 +274,24 @@ locomotion disabled until arm behavior is independently verified.
 | Argument | Default | Purpose |
 | --- | --- | --- |
 | `config_file` | installed YAML | Select a complete parameter file. |
-| `dry_run` | `true` | Compute targets without publishing robot motion commands. |
+| `simulation` | `true` | MuJoCo. False enables hardware topics. |
+| `urdf_model` | `both` | both, left, right, mfc_only, stock, dex1 |
+| `sim_viewer` | `true` | Display the PC viewer. |
+| `xr_backend` | `webxr` | webxr, native (original APK) or passthrough (G1 Quest Reader). Both APKs require simulation and controllers. |
+| `xr_transport` | `usb` | USB or wifi ADB transport for native input. |
+| `quest_serial` | empty | Optional USB serial. Required connected IP:port for Wi-Fi. |
+| `sim_tracking` | `velocity` | Simulation only. Choose baseline, interpolated or velocity. |
+| `sim_joint_speed` | `4.0` | Joint reference speed limit in rad/s. |
+| `gravity_compensation` | `auto` | auto, true, false. Auto enables simulation compensation only. |
+| `gravity_reference` | `actual` | actual or target |
+| `gravity_scale` | `1.0` | Multiplier from 0 to 1. |
 | `enable_xr` | `false` | Start the vendored TeleVuer WebXR server. |
 | `enable_ik` | `false` | Construct and run dual-arm IK. |
 | `ik_backend` | `native_optimization` | Select `native_optimization` or the optional `unitree_casadi` reference backend. |
 | `enable_arm` | `true` | Enable arm target generation/publication. |
 | `enable_loco` | `true` | Enable locomotion target generation/publication. |
 | `arm_model` | `G1ARM5` | Select `G1ARM5` or `G1ARM7`. Must match `g1_control_interface`. |
-| `arm_tracking_mode` | `relative_clutch` | Select relative clutch or Unitree absolute wrist mapping. |
+| `arm_tracking_mode` | `relative` | Select relative clutch or Unitree absolute wrist mapping. |
 | `print_debug` | `false` | Print detailed one-Hz XR, IK, and measured tracking diagnostics. |
 
 Parameters that are normally tuned in `config/xr_teleop.yaml` include:
@@ -333,19 +317,32 @@ Parameters that are normally tuned in `config/xr_teleop.yaml` include:
 Changing source YAML requires rebuilding the package, or passing a different
 file through `config_file:=/absolute/path/to/file.yaml`.
 
+## Phase 8 simulation tracking
+
+The interpolated and velocity profiles override the simulation IK filter weights
+with [1.0], regularization with 0.001 and smoothness with 0.01. Smoothing in the
+velocity profile runs at the physics rate. The default is unchanged for hardware.
+The offline benchmark uses synthetic reachable TCP poses, without WebXR or DDS.
+
+```bash
+ros2 run g1_xr_teleop tracking_benchmark both
+ros2 run g1_xr_teleop tracking_benchmark stock --case continuous quest --mode baseline velocity
+```
+
+See the [tracking report](../g1_mujoco_sim/TRACKING.md) for metrics and limitations.
+
 ## Controller Mapping
 
 The two controller grip/squeeze inputs are independent safety gates:
 
 | Input | Function while pressed |
 | --- | --- |
-| Left squeeze | Enables left wrist tracking, future left-trigger gripper input, and left-stick `vx/vy`. |
-| Right squeeze | Enables right wrist tracking, future right-trigger gripper input, and right-stick `omega`. |
+| Left squeeze | Enables left wrist tracking, left-trigger gripper input, and left-stick `vx/vy`. |
+| Right squeeze | Enables right wrist tracking, right-trigger gripper input, and right-stick `omega`. |
 | Both squeezes | Enables both arms and complete locomotion control. |
 | Right A button | Holds current measured arm positions and stops locomotion while held. |
 
-The trigger values are received and logged but are no longer safety gates.
-They are reserved for future left/right gripper commands. Thumbstick press
+With `enable_gripper:=true`, each squeeze enables its own trigger. Thumbstick press
 values are received but currently have no command assignment.
 
 Locomotion axes follow the Unitree convention used by this package:
@@ -363,13 +360,35 @@ the global safety gate and sends a locomotion stop plus an arm hold command.
 
 The controller event stream is also part of the safety gate. If no new
 `CONTROLLER_MOVE` event arrives within `xr_controller_command_timeout_sec`,
-both sides close even when the cached squeeze and stick values are nonzero.
+arm and locomotion gates close even when the cached squeeze and stick values are nonzero.
 After events recover, each squeeze must be observed released once before that
-side can be enabled again.
+side resumes arm or locomotion control. Grippers follow the separate behavior below.
+
+## Dex1-1 grippers
+
+From the XR venv and sourced workspace, preview the mapping with:
+
+```bash
+ros2 launch g1_xr_teleop g1_xr_teleop.launch.py enable_xr:=true enable_gripper:=true enable_arm:=false enable_loco:=false simulation:=true print_debug:=true
+```
+
+With fresh feedback and the same-side squeeze pressed, trigger release, half pull
+and full pull request 5.40, 2.70 and 0 rad. The command advances at up to
+0.90 rad/s and stays within 0.18 rad of feedback while tracking. Observed full-open
+feedback was approximately 5.36 rad left and 5.32 rad right. Changing direction
+is immediate and independent of endpoint tolerance.
+
+Squeeze release, right A, invalid input or controller-event timeout keeps sending
+the last bounded position target, preserving closing preload on contact. A fresh
+pressed squeeze resumes tracking immediately. Grippers use their own feedback and
+always require squeeze, even with the arm deadman disabled. Simulation publishes to isolated topics. Hardware uses `simulation:=false`.
+If motor feedback expires, publishing for that side stops until fresh feedback
+returns. Active hold requires continuous power, a running node and a working DDS
+link. Grip force and retention under load must be verified for the object.
 
 ## Arm Tracking Modes
 
-### `relative_clutch`
+### `relative`
 
 Each side captures its own XR wrist pose and measured robot wrist pose on that
 side's squeeze rising edge. Subsequent XR SE(3) deltas are applied to that robot
@@ -380,17 +399,17 @@ This is the safest mode for initial testing because the capture cycle holds the
 current measured joints and cannot request an immediate posture jump.
 `arm_position_scale` and `arm_rotation_scale` apply only to this mode.
 
-### `unitree_absolute`
+### `absolute`
 
 TeleVuer converts OpenXR controller poses into the Unitree robot waist
 convention, including the head-yaw and head-to-waist transforms. This mode sends
-the resulting wrist SE(3) targets directly to IK, closely following the
+the resulting poses to IK with the Dex TCP local X half-turn applied on equipped sides, closely following the
 official Unitree teleoperation mapping.
 
 There are no relative anchors, but each squeeze rising edge still resets the IK
 filter and holds the current joints for one cycle. Re-engaging at a very
 different controller pose may then request a large motion, so absolute mode
-must be checked in dry-run before robot use.
+must be checked in simulation before robot use.
 
 ## Debug Output
 
@@ -429,7 +448,7 @@ Compare its measured, target, and commanded joint arrays.
 
 ## Safety and Known Limits
 
-- Start with `dry_run:=true`, then test arms with locomotion disabled.
+- Start with `simulation:=true`, then test arms with locomotion disabled.
 - Use small arm motions and maintain clear space around the robot.
 - `arm_model` must match the real robot and `g1_control_interface` launch.
 - The two squeeze gates are operational controls, not a certified emergency
@@ -440,13 +459,13 @@ Compare its measured, target, and commanded joint arrays.
   `0.25 s`.
 - G1ARM5 has 5 DoF per arm and cannot match every wrist position and orientation
   simultaneously.
-- Gripper control, hand retargeting, episode recording, and policy-training data
+- Hand retargeting, episode recording, and policy-training data
   export are not implemented yet.
 - Tracking speed and difficult-pose error require further measured-data tuning.
 
 ## Development Status
 
-Completed validation stages:
+Historical validation stages for the earlier hardware baseline:
 
 1. ROS package build and dry-run startup.
 2. G1 state/status subscriptions and command interfaces.

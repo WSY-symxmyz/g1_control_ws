@@ -312,73 +312,15 @@ class G1_29_ArmIK:
             return current_lr_arm_motor_q, np.zeros(self.reduced_robot.model.nv)
         
 class G1_23_ArmIK:
-    def __init__(self, Unit_Test = False, Visualization = False):
+    def __init__(self, Unit_Test = False, Visualization = False, urdf_model="both"):
         np.set_printoptions(precision=5, suppress=True, linewidth=200)
 
         self.Unit_Test = Unit_Test
         self.Visualization = Visualization
 
-        # fixed cache file path
-        self.cache_path = os.path.join(_CACHE_DIR, "g1_23_model_cache.pkl")
+        from g1_changer_description.arms import arm_robots
+        self.robot, self.reduced_robot = arm_robots(urdf_model)
 
-        self.urdf_path = os.path.join(_ASSET_ROOT, "g1", "g1_body23.urdf")
-        self.model_dir = os.path.join(_ASSET_ROOT, "g1")
-
-        # Try loading cache first
-        if os.path.exists(self.cache_path) and (not self.Visualization):
-            logger_mp.info(f"[G1_23_ArmIK] >>> Loading cached robot model: {self.cache_path}")
-            self.robot, self.reduced_robot = self.load_cache()
-        else:
-            logger_mp.info("[G1_23_ArmIK] >>> Loading URDF (slow)...")
-            self.robot = pin.RobotWrapper.BuildFromURDF(self.urdf_path, self.model_dir)
-
-            self.mixed_jointsToLockIDs = [
-                                            "left_hip_pitch_joint" ,
-                                            "left_hip_roll_joint" ,
-                                            "left_hip_yaw_joint" ,
-                                            "left_knee_joint" ,
-                                            "left_ankle_pitch_joint" ,
-                                            "left_ankle_roll_joint" ,
-                                            "right_hip_pitch_joint" ,
-                                            "right_hip_roll_joint" ,
-                                            "right_hip_yaw_joint" ,
-                                            "right_knee_joint" ,
-                                            "right_ankle_pitch_joint" ,
-                                            "right_ankle_roll_joint" ,
-                                            "waist_yaw_joint" ,
-                                        ]
-
-            self.reduced_robot = self.robot.buildReducedRobot(
-                list_of_joints_to_lock=self.mixed_jointsToLockIDs,
-                reference_configuration=np.array([0.0] * self.robot.model.nq),
-            )
-
-            self.reduced_robot.model.addFrame(
-                pin.Frame('L_ee',
-                        self.reduced_robot.model.getJointId('left_wrist_roll_joint'),
-                        pin.SE3(np.eye(3),
-                                np.array([0.20,0,0]).T),
-                        pin.FrameType.OP_FRAME)
-            )
-            
-            self.reduced_robot.model.addFrame(
-                pin.Frame('R_ee',
-                        self.reduced_robot.model.getJointId('right_wrist_roll_joint'),
-                        pin.SE3(np.eye(3),
-                                np.array([0.20,0,0]).T),
-                        pin.FrameType.OP_FRAME)
-            )
-
-            # Save cache (only after everything is built)
-            if not os.path.exists(self.cache_path):
-                self.save_cache()
-                logger_mp.info(f">>> Cache saved to {self.cache_path}")
-
-        # for i in range(self.reduced_robot.model.nframes):
-        #     frame = self.reduced_robot.model.frames[i]
-        #     frame_id = self.reduced_robot.model.getFrameId(frame.name)
-        #     logger_mp.debug(f"Frame ID: {frame_id}, Name: {frame.name}")
-        
         # Creating Casadi models and data for symbolic computing
         self.cmodel = cpin.Model(self.reduced_robot.model)
         self.cdata = self.cmodel.createData()
@@ -494,38 +436,11 @@ class G1_23_ArmIK:
                 )
 
     # Save both robot.model and reduced_robot.model
-    def save_cache(self):
-        data = {
-            "robot_model": self.robot.model,
-            "reduced_model": self.reduced_robot.model,
-        }
-
-        with open(self.cache_path, "wb") as f:
-            pickle.dump(data, f)
-
-    # Load both robot.model and reduced_robot.model
-    def load_cache(self):
-        with open(self.cache_path, "rb") as f:
-            data = pickle.load(f)
-
-        robot = pin.RobotWrapper()
-        robot.model = data["robot_model"]
-        robot.data = robot.model.createData()
-
-        reduced_robot = pin.RobotWrapper()
-        reduced_robot.model = data["reduced_model"]
-        reduced_robot.data = reduced_robot.model.createData()
-
-        return robot, reduced_robot
-
-    # If the robot arm is not the same size as your arm :)
-    def scale_arms(self, human_left_pose, human_right_pose, human_arm_length=0.60, robot_arm_length=0.75):
-        scale_factor = robot_arm_length / human_arm_length
-        robot_left_pose = human_left_pose.copy()
-        robot_right_pose = human_right_pose.copy()
-        robot_left_pose[:3, 3] *= scale_factor
-        robot_right_pose[:3, 3] *= scale_factor
-        return robot_left_pose, robot_right_pose
+    def forward_kinematics(self, q):
+        robot = self.reduced_robot
+        pin.framesForwardKinematics(robot.model, robot.data, np.asarray(q))
+        return tuple(robot.data.oMf[i].homogeneous.copy()
+                     for i in (self.L_hand_id, self.R_hand_id))
 
     def solve_ik(self, left_wrist, right_wrist, current_lr_arm_motor_q = None, current_lr_arm_motor_dq = None):
         if current_lr_arm_motor_q is not None:

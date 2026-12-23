@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Fixed-pelvis, contact-free RNEA and projected mass matrix, in SI units."""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pinocchio as pin
+
+from models import CONFIGS, joints, urdf
+
+
+def evaluate(config, state):
+    model = pin.buildModelFromUrdf(str(urdf(config)))
+    data = model.createData()
+    active = joints(config)
+    names = [j.get("name") for j in active if j.find("mimic") is None]
+    # Linear map from independent coordinates to Pinocchio's separate sliders.
+    projection = np.zeros((model.nv, len(names)))
+    for joint in active:
+        row = model.joints[model.getJointId(joint.get("name"))].idx_v
+        mimic = joint.find("mimic")
+        source = joint.get("name") if mimic is None else mimic.get("joint")
+        projection[row, names.index(source)] = 1 if mimic is None else float(mimic.get("multiplier", 1))
+
+    vectors = []
+    for key in ("q", "dq", "ddq"):
+        values = state.get(key, {})
+        if not isinstance(values, dict) or set(values).difference(names):
+            raise ValueError(f"{config}: invalid {key} or unknown/dependent joint in {values}")
+        vector = projection @ np.array([float(values.get(n, 0)) for n in names])
+        if not np.isfinite(vector).all():
+            raise ValueError(f"Non-finite {key}")
+        vectors.append(vector)
+    q, dq, ddq = vectors
+    if np.any(q < model.lowerPositionLimit) or np.any(q > model.upperPositionLimit):
+        raise ValueError(f"{config}: q outside URDF limits")
+
+    gravity = projection.T @ pin.computeGeneralizedGravity(model, data, q)
+    effort = projection.T @ pin.rnea(model, data, q, dq, ddq)
+    mass_matrix = projection.T @ pin.crba(model, data, q) @ projection
+    np.linalg.cholesky(mass_matrix)
+    # Fixed-base Pinocchio excludes the pelvis attached to the universe.
+    base = model.inertias[0]
+    moving_mass = pin.computeTotalMass(model)
+    total = moving_mass + base.mass
+    com = (moving_mass * pin.centerOfMass(model, data, q) + base.mass * base.lever) / total
+    return dict(config=config, nominal_direct_mount=config == "dex1",
+                mass_kg=total,
+                com_m=com.tolist(),
+                joints=names, gravity=gravity.tolist(), effort=effort.tolist(),
+                mass_matrix=mass_matrix.tolist())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", choices=(*CONFIGS, "all"), default="both", nargs="?")
+    parser.add_argument("--state", type=Path, help="JSON with q, dq, ddq by independent joint name")
+    parser.add_argument("--json", action="store_true", help="include projected mass matrix")
+    args = parser.parse_args()
+    try:
+        state = json.loads(args.state.read_text()) if args.state else {}
+        if not isinstance(state, dict) or set(state).difference(("q", "dq", "ddq")):
+            raise ValueError("Expected an object with q, dq, ddq")
+        configs = CONFIGS if args.config == "all" else [args.config]
+        results = [evaluate(config, state) for config in configs]
+    except (ValueError, TypeError, OSError) as exc:
+        parser.error(str(exc))
+    if args.json:
+        print(json.dumps(results, indent=2, allow_nan=False))
+        return
+    for result in results:
+        label = " (nominal direct mount)" if result["nominal_direct_mount"] else ""
+        print(f"{result['config']}{label}  {result['mass_kg']:.6f} kg  CoM [m] {result['com_m']}")
+        print(f"{'joint':40} {'gravity':>10} {'RNEA':>10}  unit")
+        for name, gravity, effort in zip(result["joints"], result["gravity"], result["effort"]):
+            unit = "N" if "finger_joint" in name else "Nm"
+            print(f"{name:40} {gravity:10.5f} {effort:10.5f}  {unit}")
+
+
+if __name__ == "__main__":
+    main()

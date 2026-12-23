@@ -103,6 +103,7 @@ void G1ControllerNode::OnArmCommand(
   command.velocities = msg->velocities;
   command.kp = msg->kp;
   command.kd = msg->kd;
+  command.feedforward_torques = msg->feedforward_torques;
   command.duration_sec = rclcpp::Duration(msg->duration).seconds();
   command.is_delta = msg->is_delta;
   command.hold = msg->hold;

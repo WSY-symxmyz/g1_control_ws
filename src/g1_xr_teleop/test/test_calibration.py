@@ -14,8 +14,8 @@ def pose(position=(0.0, 0.0, 0.0), yaw=0.0):
     return result
 
 
-def test_unitree_absolute_gates_left_and_right_independently():
-    state = CalibrationState("unitree_absolute")
+def test_absolute_gates_left_and_right_independently():
+    state = CalibrationState("absolute")
     left = pose((0.3, 0.2, 0.1), yaw=0.2)
     right = pose((0.3, -0.2, 0.1), yaw=-0.2)
 
@@ -37,8 +37,8 @@ def test_unitree_absolute_gates_left_and_right_independently():
     assert transitions == {"left": False, "right": True}
 
 
-def test_relative_clutch_captures_each_robot_pose_without_initial_jump():
-    state = CalibrationState("relative_clutch")
+def test_relative_captures_each_robot_pose_without_initial_jump():
+    state = CalibrationState("relative")
     left_xr = pose((0.4, 0.25, 0.2), yaw=0.3)
     right_xr = pose((0.4, -0.25, 0.2), yaw=-0.3)
     left_robot = pose((0.25, 0.18, 0.15), yaw=0.1)
@@ -62,9 +62,9 @@ def test_relative_clutch_captures_each_robot_pose_without_initial_jump():
     assert state.snapshot()["right"]["capture_count"] == 0
 
 
-def test_relative_clutch_applies_translation_and_rotation_deltas():
+def test_relative_applies_translation_and_rotation_deltas():
     state = CalibrationState(
-        "relative_clutch", position_scale=0.5, rotation_scale=0.5
+        "relative", position_scale=0.5, rotation_scale=0.5
     )
     xr_anchor = pose((0.4, 0.2, 0.1), yaw=0.2)
     robot_anchor = pose((0.3, 0.1, 0.2), yaw=-0.1)
@@ -98,7 +98,7 @@ def test_relative_clutch_applies_translation_and_rotation_deltas():
 
 
 def test_releasing_one_side_does_not_reset_the_other_side():
-    state = CalibrationState("relative_clutch")
+    state = CalibrationState("relative")
     identity = pose()
     state.update(
         identity, identity, identity, identity, True, True, True, True
@@ -117,7 +117,7 @@ def test_releasing_one_side_does_not_reset_the_other_side():
 
 
 def test_released_side_recaptures_without_affecting_other_capture_count():
-    state = CalibrationState("relative_clutch")
+    state = CalibrationState("relative")
     identity = pose()
     state.update(
         identity, identity, identity, identity, True, True, True, True
@@ -139,7 +139,7 @@ def test_released_side_recaptures_without_affecting_other_capture_count():
 
 
 def test_unhealthy_stream_disarms_both_sides():
-    state = CalibrationState("relative_clutch")
+    state = CalibrationState("relative")
     identity = pose()
     state.update(
         identity, identity, identity, identity, True, True, True, True
@@ -158,7 +158,7 @@ def test_unhealthy_stream_disarms_both_sides():
 
 
 def test_invalid_left_pose_does_not_interrupt_valid_right_side():
-    state = CalibrationState("unitree_absolute")
+    state = CalibrationState("absolute")
     identity = pose()
 
     left, right, transitions = state.update(

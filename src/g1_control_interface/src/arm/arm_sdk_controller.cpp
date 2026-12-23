@@ -32,6 +32,8 @@ ArmSdkController::ArmSdkController(rclcpp::Node* node, ArmModel model,
   current_velocities_ = Filled(joint_count, 0.0);
   target_positions_ = Filled(joint_count, 0.0);
   commanded_positions_ = Filled(joint_count, 0.0);
+  torque_target_ = Filled(joint_count, 0.0);
+  torque_applied_ = torque_target_;
   kp_ = Filled(joint_count, default_kp_);
   kd_ = Filled(joint_count, default_kd_);
   for (size_t i = 0; i < joint_map_.ordered_joint_names().size(); ++i) {
@@ -225,6 +227,8 @@ bool ArmSdkController::stream_joint_targets(const ArmCommand& command,
   kd_ = BuildGainVector(command.joint_names, command.kd, kd_);
   const auto now = node_->now();
   const auto reference = ServoReferenceLocked(now);
+  std::fill(torque_target_.begin(), torque_target_.end(), 0.0);
+  last_torque_command_ = std::chrono::steady_clock::now();
 
   for (size_t i = 0; i < command.joint_names.size(); ++i) {
     size_t index = 0;
@@ -233,6 +237,9 @@ bool ArmSdkController::stream_joint_targets(const ArmCommand& command,
       return false;
     }
 
+    if (!command.feedforward_torques.empty()) {
+      torque_target_[index] = std::clamp(command.feedforward_torques[i], -10.0, 10.0);
+    }
     double target = target_positions_[index];
     if (command.is_delta) {
       const double delta =
@@ -338,6 +345,18 @@ bool ArmSdkController::ValidateCommandShape(const ArmCommand& command,
     return false;
   }
 
+  if (!command.feedforward_torques.empty() &&
+      command.feedforward_torques.size() != command.joint_names.size()) {
+    message = "feedforward_torques must match joint_names";
+    return false;
+  }
+  for (const auto* values : {&command.positions, &command.deltas, &command.velocities,
+                             &command.kp, &command.kd, &command.feedforward_torques}) {
+    if (!std::all_of(values->begin(), values->end(), [](double v) { return std::isfinite(v); })) {
+      message = "joint command contains non-finite values";
+      return false;
+    }
+  }
   std::unordered_set<std::string> seen;
   for (const auto& name : command.joint_names) {
     if (!seen.insert(name).second) {
@@ -449,6 +468,7 @@ bool ArmSdkController::HasMotionErrorLocked(double tolerance) const {
 }
 
 void ArmSdkController::ResetTargetsToMeasuredLocked() {
+  std::fill(torque_target_.begin(), torque_target_.end(), 0.0);
   target_positions_ = current_positions_;
   commanded_positions_ = current_positions_;
 }
@@ -499,6 +519,19 @@ void ArmSdkController::PublishControl() {
       return;
     }
 
+    const auto age = std::chrono::steady_clock::now() - last_torque_command_;
+    const bool fresh = LowStateFreshLocked(now);
+    const bool use_torque = fresh && active_source_ == CommandSource::kServo &&
+                            age < std::chrono::milliseconds(150);
+    const double step = 40.0 * control_period_sec_;
+    for (size_t i = 0; i < torque_applied_.size(); ++i) {
+      const double goal = use_torque ? torque_target_[i] : 0.0;
+      torque_applied_[i] += Clamp(goal - torque_applied_[i], -step, step);
+      if (!fresh) {
+        torque_target_[i] = torque_applied_[i] = 0.0;
+      }
+    }
+
     if (mode_ == Mode::kReleasing) {
       const double elapsed = (now - release_start_time_).seconds();
       if (release_duration_sec_ > 0.0) {
@@ -515,7 +548,7 @@ void ArmSdkController::PublishControl() {
         cmd.motor_cmd[motor_index].dq = 0.0F;
         cmd.motor_cmd[motor_index].kp = static_cast<float>(kp_[i]);
         cmd.motor_cmd[motor_index].kd = static_cast<float>(kd_[i]);
-        cmd.motor_cmd[motor_index].tau = 0.0F;
+        cmd.motor_cmd[motor_index].tau = static_cast<float>(torque_applied_[i] * release_weight_);
       }
       cmd.motor_cmd[joint_map_.not_used_joint_index()].q =
           static_cast<float>(release_weight_);
@@ -523,6 +556,7 @@ void ArmSdkController::PublishControl() {
       should_publish = true;
 
       if (release_weight_ <= 0.0) {
+        std::fill(torque_applied_.begin(), torque_applied_.end(), 0.0);
         mode_ = Mode::kReady;
         active_source_ = CommandSource::kNone;
       }
@@ -549,7 +583,7 @@ void ArmSdkController::PublishControl() {
         cmd.motor_cmd[motor_index].dq = 0.0F;
         cmd.motor_cmd[motor_index].kp = static_cast<float>(kp_[i]);
         cmd.motor_cmd[motor_index].kd = static_cast<float>(kd_[i]);
-        cmd.motor_cmd[motor_index].tau = 0.0F;
+        cmd.motor_cmd[motor_index].tau = static_cast<float>(torque_applied_[i]);
       }
       cmd.motor_cmd[joint_map_.not_used_joint_index()].q = 1.0F;
       debug_msg = BuildDebugLocked(commanded_positions_, now);

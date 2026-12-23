@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -96,6 +98,9 @@ class ArmSdkController {
   std::thread control_thread_;
   std::atomic_bool stop_control_thread_{false};
 
+  std::vector<double> torque_target_;
+  std::vector<double> torque_applied_;
+  std::chrono::steady_clock::time_point last_torque_command_{};
   std::vector<double> current_positions_;
   std::vector<double> current_velocities_;
   std::vector<double> target_positions_;

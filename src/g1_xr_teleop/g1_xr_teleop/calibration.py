@@ -6,12 +6,12 @@ import numpy as np
 class CalibrationState:
     """Map each Unitree-normalized XR wrist pose into an independently gated target."""
 
-    MODES = ("unitree_absolute", "relative_clutch")
+    MODES = ("absolute", "relative")
     SIDES = ("left", "right")
 
     def __init__(
         self,
-        mode="relative_clutch",
+        mode="relative",
         position_scale=1.0,
         rotation_scale=1.0,
     ):
@@ -85,7 +85,7 @@ class CalibrationState:
             return None, False
 
         state = self._sides[side]
-        if self.mode == "unitree_absolute":
+        if self.mode == "absolute":
             started = state["state"] != "absolute_tracking"
             state["state"] = "absolute_tracking"
             state["last_event"] = "tracking"

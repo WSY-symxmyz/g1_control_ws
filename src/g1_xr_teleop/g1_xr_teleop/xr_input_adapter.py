@@ -37,6 +37,11 @@ class XRInputAdapter:
             controller=controller,
         )
 
+    def gripper_sample(self):
+        if self.wrapper is None or self.input_mode != "controller":
+            return None
+        return self.wrapper.tvuer.gripper_sample[:]
+
     def close(self):
         if self.wrapper is None:
             return

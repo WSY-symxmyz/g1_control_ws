@@ -98,7 +98,7 @@ class ArmIKAdapter:
             ) from exc
 
         if self.arm_model == "G1ARM5":
-            self.ik = G1_23_ArmIK()
+            self.ik = G1_23_ArmIK(urdf_model=self.options.get("urdf_model", "both"))
         else:
             self.ik = G1_29_ArmIK()
         self.logger.info(f"Unitree CasADi IK initialized for {self.arm_model}")

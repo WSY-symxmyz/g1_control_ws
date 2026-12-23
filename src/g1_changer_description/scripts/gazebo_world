@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Export a static Gazebo world at the selected joint pose."""
+import argparse
+from copy import deepcopy
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pinocchio as pin
+
+from models import CONFIGS, SHARE, robot, urdf
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", choices=CONFIGS)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--opening", type=float, default=.5)
+    args = parser.parse_args()
+    if not 0 <= args.opening <= 1:
+        parser.error("opening must be in [0,1]")
+    root = robot(args.config)
+    model = pin.buildModelFromUrdf(str(urdf(args.config)))
+    data = model.createData()
+    q = pin.neutral(model)
+    for joint in root.findall("joint[@type='prismatic']"):
+        index = model.joints[model.getJointId(joint.get("name"))].idx_q
+        q[index] = args.opening * float(joint.find("limit").get("upper"))
+    pin.framesForwardKinematics(model, data, q)
+
+    sdf = ET.Element("sdf", version="1.8")
+    world = ET.SubElement(sdf, "world", name="preview")
+    light = ET.SubElement(world, "light", name="sun", type="directional")
+    ET.SubElement(light, "direction").text = "-1 -0.5 -1"
+    ET.SubElement(light, "diffuse").text = "0.9 0.9 0.9 1"
+    static = ET.SubElement(world, "model", name="g1_" + args.config)
+    ET.SubElement(static, "static").text = "true"
+    ET.SubElement(static, "pose").text = "0 0 0.8 0 0 0"
+    body = ET.SubElement(static, "link", name="pelvis")
+    colors = {m.get("name"): m.find("color").get("rgba") for m in root.findall("material")}
+    for link in root.findall("link"):
+        for i, visual in enumerate(link.findall("visual")):
+            name = link.get("name")
+            pose = data.oMf[model.getFrameId(name, pin.FrameType.BODY)]
+            origin = visual.find("origin")
+            if origin is not None:
+                xyz = list(map(float, origin.get("xyz", "0 0 0").split()))
+                rpy = list(map(float, origin.get("rpy", "0 0 0").split()))
+                pose = pose * pin.SE3(pin.rpy.rpyToMatrix(*rpy), np.array(xyz))
+            item = ET.SubElement(body, "visual", name=f"{name}_{i}")
+            coords = [*pose.translation, *pin.rpy.matrixToRpy(pose.rotation)]
+            ET.SubElement(item, "pose").text = " ".join(map(str, coords))
+            geometry = deepcopy(visual.find("geometry"))
+            mesh = geometry.find("mesh")
+            if mesh is not None:
+                path = SHARE / "meshes" / Path(mesh.attrib.pop("filename")).name
+                ET.SubElement(mesh, "uri").text = path.as_uri()
+                if "scale" in mesh.attrib:
+                    ET.SubElement(mesh, "scale").text = mesh.attrib.pop("scale")
+            item.append(geometry)
+            material = visual.find("material")
+            if material is not None:
+                color = material.find("color")
+                rgba = color.get("rgba") if color is not None else colors[material.get("name")]
+                output = ET.SubElement(item, "material")
+                for tag in ("ambient", "diffuse"):
+                    ET.SubElement(output, tag).text = rgba
+    ET.indent(sdf)
+    ET.ElementTree(sdf).write(args.output, encoding="utf-8", xml_declaration=True)
+
+
+if __name__ == "__main__":
+    main()

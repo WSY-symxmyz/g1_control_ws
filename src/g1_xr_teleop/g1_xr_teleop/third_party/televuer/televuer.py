@@ -6,6 +6,7 @@ import ctypes
 import numpy as np
 import asyncio
 import threading
+import time
 import cv2
 import os
 from pathlib import Path
@@ -142,6 +143,9 @@ class TeleVuer:
         self.right_arm_pose_shared = Array('d', 16, lock=True)
         self.motion_data_ready_shared = Value('b', False, lock=True)
         self.camera_event_count_shared = Value('i', 0, lock=True)
+        # One coherent sample for actuator gating across the Vuer process boundary.
+        # Timestamp, left trigger/squeeze, right trigger/squeeze, right A.
+        self.gripper_sample = Array('d', 6, lock=True)
         self.controller_event_count_shared = Value('i', 0, lock=True)
         self.hand_event_count_shared = Value('i', 0, lock=True)
         self.last_event_error_shared = Array(ctypes.c_char, 256, lock=True)
@@ -305,6 +309,15 @@ class TeleVuer:
                 with getattr(self, f"{prefix}_ctrl_bButton_shared").get_lock():
                     getattr(self, f"{prefix}_ctrl_bButton_shared").value = bool(controllerState.get("bButton", False))
 
+            def analog(state, key):
+                value = (state or {}).get(key)
+                return value if isinstance(value, (int, float)) else float("nan")
+
+            self.gripper_sample[:] = [
+                time.monotonic(), analog(left_controller, "triggerValue"),
+                analog(left_controller, "squeezeValue"), analog(right_controller, "triggerValue"),
+                analog(right_controller, "squeezeValue"), bool((right_controller or {}).get("aButton")),
+            ]
             extract_controllers(left_controller, "left")
             extract_controllers(right_controller, "right")
             with self.motion_data_ready_shared.get_lock():
@@ -313,6 +326,7 @@ class TeleVuer:
                 self.controller_event_count_shared.value += 1
             self._clear_event_error()
         except Exception as exc:
+            self.gripper_sample[0] = 0.0
             self._record_event_error("CONTROLLER_MOVE", exc)
 
     async def on_hand_move(self, event, session, fps=60):

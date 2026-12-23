@@ -1,6 +1,10 @@
 g1_xr_teleop_node:
   ros__parameters:
-    dry_run: true
+    enable_gripper: false
+    simulation: true
+    urdf_model: both
+    gravity_reference: actual
+    gravity_scale: 1.0
     control_rate_hz: 30.0
     input_mode: controller
     display_mode: pass-through
@@ -20,7 +24,7 @@ g1_xr_teleop_node:
     ik_max_position_error_m: 0.30
     ik_max_rotation_error_rad: 2.0
     ik_filter_weights: [0.4, 0.3, 0.2, 0.1]
-    arm_tracking_mode: relative_clutch
+    arm_tracking_mode: relative
     arm_position_scale: 1.0
     arm_rotation_scale: 1.0
     enable_arm: true

@@ -92,3 +92,14 @@ def test_invalid_target_returns_current_joint_state():
     assert np.array_equal(effort, np.zeros(ik.model.nv))
     assert not ik.diagnostics.accepted
     assert ik.diagnostics.status == "invalid_target_pose"
+
+
+def test_near_zero_feedback_does_not_stall_trust_region():
+    for config in ("stock", "mfc_only", "both"):
+        ik = NativeOptimizationIK("G1ARM5", urdf_model=config, filter_weights=(1.,))
+        goal = np.full(10, .09)
+        poses = ik.forward_kinematics(goal)
+        for eps in (0., 1e-18, 1e-8):
+            q, _ = ik.solve_ik(*poses, np.full(10, eps))
+            assert ik.diagnostics.accepted
+            assert .04 < np.max(abs(q)) <= .100001

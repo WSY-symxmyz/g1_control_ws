@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Inspect the six G1 configurations in MuJoCo, with physics paused."""
+import argparse
+import time
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import mujoco as mj
+from models import CONFIGS, SHARE, robot
+
+def load(config):
+    root = robot(config)
+    compiler = ET.SubElement(ET.SubElement(root, "mujoco"), "compiler")
+    compiler.attrib.update(meshdir=str(SHARE / "meshes"), strippath="true",
+                           discardvisual="false", fusestatic="false")
+    model = mj.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    model.vis.headlight.ambient[:] = .4
+    model.vis.headlight.diffuse[:] = .55
+    return model
+
+
+def pose(model, data, opening, roll=0):
+    for side, sign in (("left", 1), ("right", -1)):
+        data.joint(side + "_wrist_roll_joint").qpos[0] = sign * roll
+    for i in range(model.njnt):
+        if model.jnt_type[i] == mj.mjtJoint.mjJNT_SLIDE:
+            data.qpos[model.jnt_qposadr[i]] = opening * model.jnt_range[i, 1]
+    mj.mj_forward(model, data)
+
+
+def main():
+    import mujoco.viewer
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", choices=CONFIGS, nargs="?", default="both")
+    parser.add_argument("--png", type=Path, help="render one frame without opening a window")
+    args = parser.parse_args()
+    model = load(args.config)
+    data = mj.MjData(model)
+    settings = [.5, 0.]
+
+    def key(code):
+        if code in (49, 50, 51):
+            settings[0] = (code - 49) / 2
+        elif code in (52, 53, 54):
+            settings[1] = (code - 53) * .8
+
+    print("1/2/3 close/half/open | 4/5/6 mirrored wrist roll -0.8/0/+0.8 rad")
+    pose(model, data, *settings)
+    if args.png:
+        from PIL import Image
+        model.vis.global_.offwidth = 960
+        model.vis.global_.offheight = 960
+        camera = mj.MjvCamera()
+        camera.lookat[:] = [.06, 0, -.105]
+        camera.azimuth, camera.elevation, camera.distance = 202, -12, 1.95
+        options = mj.MjvOption()
+        options.geomgroup[0] = 0
+        with mj.Renderer(model, height=960, width=960) as renderer:
+            renderer.update_scene(data, camera=camera, scene_option=options)
+            Image.fromarray(renderer.render()).save(args.png)
+        return
+    with mujoco.viewer.launch_passive(model, data, key_callback=key) as viewer:
+        with viewer.lock():
+            viewer.opt.geomgroup[0] = 0
+            viewer.cam.lookat[:] = [.08, 0, -.10]
+            viewer.cam.azimuth = 214
+            viewer.cam.elevation = -12
+            viewer.cam.distance = 2.05
+        while viewer.is_running():
+            with viewer.lock():
+                pose(model, data, *settings)
+            viewer.sync()
+            time.sleep(1 / 60)
+
+
+if __name__ == "__main__":
+    main()

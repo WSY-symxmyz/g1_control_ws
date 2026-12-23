@@ -17,6 +17,7 @@ struct ArmCommand {
   std::vector<double> velocities;
   std::vector<double> kp;
   std::vector<double> kd;
+  std::vector<double> feedforward_torques;
   double duration_sec{0.0};
   bool is_delta{false};
   bool hold{true};

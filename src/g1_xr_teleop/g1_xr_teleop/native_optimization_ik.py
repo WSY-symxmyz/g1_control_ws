@@ -116,6 +116,7 @@ class NativeOptimizationIK:
         max_acceptable_position_error_m=0.30,
         max_acceptable_rotation_error_rad=2.0,
         filter_weights=(0.4, 0.3, 0.2, 0.1),
+        urdf_model="both",
     ):
         try:
             import pinocchio as pin
@@ -132,6 +133,7 @@ class NativeOptimizationIK:
         self.pin = pin
         self.least_squares = least_squares
         self.arm_model = arm_model
+        self.urdf_model = urdf_model
         self.config = _MODEL_CONFIGS[arm_model]
         self.position_weight = float(position_weight)
         self.rotation_weight = float(self.config.rotation_weight)
@@ -191,9 +193,15 @@ class NativeOptimizationIK:
         initial_cost = float(np.dot(initial_residual, initial_residual))
 
         try:
+            # TRF scales its initial trust radius with x0. Tiny nonzero rest
+            # residuals can terminate the solve before it takes a useful step.
+            # Keep the measured vector for costs, limits and fallback.
+            initial_q = current_q
+            if self.arm_model == "G1ARM5" and np.max(np.abs(current_q)) < 1e-6:
+                initial_q = np.zeros_like(current_q)
             result = self.least_squares(
                 self._residual,
-                current_q,
+                initial_q,
                 args=(left_target, right_target, current_q),
                 bounds=(self.lower, self.upper),
                 method="trf",
@@ -325,6 +333,9 @@ class NativeOptimizationIK:
         self.diagnostics = IKDiagnostics(status="reset")
 
     def _build_robot(self):
+        if self.arm_model == "G1ARM5":
+            from g1_changer_description.arms import arm_robots
+            return arm_robots(self.urdf_model)
         asset_dir = Path(__file__).resolve().parent / "assets" / "g1"
         urdf_path = asset_dir / self.config.urdf_name
         if not urdf_path.is_file():

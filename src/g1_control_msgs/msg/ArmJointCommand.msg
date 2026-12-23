@@ -10,3 +10,5 @@ float64[] kp
 float64[] kd
 builtin_interfaces/Duration duration
 bool hold
+# Optional, Nm in joint_names order. Empty clears the feedforward target.
+float64[] feedforward_torques

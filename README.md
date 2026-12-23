@@ -45,13 +45,15 @@ The block is safe before the first build because it only sources
 
 ## Workspace Layout
 
-The workspace currently contains three ROS 2 packages:
+The workspace currently contains five ROS 2 packages:
 
 - `g1_control_msgs`
   - custom ROS 2 messages and services used by the unified control interface
 - `g1_control_interface`
   - the runtime node, arm controller, locomotion controller, and launch/config
     files
+- `g1_changer_description` supplies six 23-DoF models, TCPs and dynamics
+- `g1_mujoco_sim` simulates the arms and grippers in free space
 - `g1_xr_teleop`
   - Meta Quest WebXR input, dual-arm optimization IK, independent controller
     safety gates, and arm/locomotion teleoperation mapping
@@ -154,7 +156,88 @@ cd ~/unitree_ros2
 source ./setup.sh
 ```
 
-## Launch
+## MuJoCo and Quest
+
+The default launch uses an isolated fixed-base simulation. No robot interface
+or robot network is needed. Install the [XR dependencies](src/g1_xr_teleop/README.md#install)
+and create the [Quest certificate](src/g1_xr_teleop/README.md#https-certificate) once.
+Rebuild after changing the ArmJointCommand message, including any external consumers.
+
+```bash
+cd ~/unitree_ros2/g1_control_ws
+source ~/.venvs/g1_xr_teleop/bin/activate
+source ../setup.sh
+python3 /usr/bin/colcon build --packages-up-to g1_control_interface g1_xr_teleop
+source install/setup.bash
+```
+
+For each simulation terminal use the following setup. Keep the Quest and PC on
+the same Wi-Fi network. Loopback applies only to ROS, WebXR uses HTTPS on 8012.
+
+```bash
+cd ~/unitree_ros2/g1_control_ws
+source ~/.venvs/g1_xr_teleop/bin/activate
+source ../setup.sh
+unset CYCLONEDDS_URI
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=97 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+ros2 launch g1_xr_teleop g1_xr_teleop.launch.py \
+  simulation:=true urdf_model:=both arm_tracking_mode:=relative \
+  enable_xr:=true enable_ik:=true enable_gripper:=true enable_loco:=false
+```
+
+On Quest open `https://<pc-wifi-ip>:8012/?ws=wss://<pc-wifi-ip>:8012` in the browser,
+accept the local certificate and enter Virtual Reality. With both grips initially
+released, press one grip to anchor that arm, then move slowly. Trigger controls
+the corresponding gripper. Release to hold. Right A requests a hold. Use Ctrl+C
+to exit. The MuJoCo view is on the PC. This setup does not stream simulated D405
+video to the headset.
+
+- `urdf_model` selects `both`, `left`, `right`, `mfc_only`, `stock` or `dex1`.
+  The same URDF supplies IK, gravity, both TCP frames and MuJoCo. Only installed
+  grippers are enabled. See the [model assumptions](src/g1_changer_description/README.md).
+- `arm_tracking_mode` accepts `relative` and `absolute`. Use relative first.
+- `sim_tracking:=velocity` is the Phase 8 simulation default. It interpolates
+  waypoints over 17 physics steps and adds filtered velocity feedforward with a
+  bounded lead. Use `interpolated` for the same simulation gains and IK settings
+  without feedforward, or `baseline` for the earlier PD and IK settings.
+  These profiles only affect simulation. The shared G1ARM5 IK solver also handles
+  tiny nonzero initial joint readings near rest.
+- `sim_viewer:=false` runs headless. `sim_joint_speed:=4.0` limits the joint
+  reference in rad/s. Simulation uses a 60 Hz XR timer and 1 ms physics steps.
+  The rate limit applies to the reference, not the measured motor speed.
+- `gravity_compensation:=auto` enables gravity in simulation only.
+  `gravity_reference:=actual` uses measured angles, `target` uses the rate-limited
+  reference in simulation. `gravity_scale` is in [0, 1]. The simulator computes
+  compensation once per physics step, including during a hold.
+- All simulation topics use the `/g1_sim` prefix. Locomotion is disabled. Pelvis,
+  legs and waist are fixed. The fingers are kinematically synchronized. Contact
+  is disabled for free-space validation. No grasp forces, balance or gait are tested.
+- `simulation:=false` routes commands to hardware topics and requires a separately
+  started robot interface. Never start that interface in the simulation terminal.
+  Hardware speed limits are unchanged. Optional hardware feedforward assumes upright
+  posture and zero waist angle, with no grasped payload. It requires validation
+  before use. Legacy `dry_run` launch arguments are rejected.
+
+Run these offline checks with the same terminal setup, without the launch process.
+
+```bash
+ros2 run g1_mujoco_sim gravity_benchmark both
+ros2 run g1_xr_teleop tracking_benchmark both
+ros2 run g1_xr_teleop tracking_benchmark both --case quest --mode velocity --seed 7
+ros2 run g1_xr_teleop ik_offline_check --urdf-model both --samples 100 --rate-hz 60
+python3 src/g1_xr_teleop/scripts/sim_smoke.py
+```
+
+The gravity benchmark intentionally keeps the Phase 7 baseline. The Phase 8
+tracking benchmark compares actual TCP positions with the original path at
+the same time. On `both`, RMS was 0.94 mm for the continuous path and 2.61 mm
+for synthetic Quest input (seed 42). The latter had a 4.44 mm P95 and a
+5.81 mm maximum. These are simulated values, without a live headset or network.
+
+[Phase 8 methods and results](src/g1_mujoco_sim/TRACKING.md) ·
+[Phase 7 gravity results](src/g1_mujoco_sim/RESULTS.md)
+
+## Hardware launch
 
 Start the unified control node:
 
@@ -218,6 +301,9 @@ Fields:
 - `kd`
 - `duration`
 - `hold`
+- `feedforward_torques` (optional Nm in joint order, empty clears the target).
+  The hardware interface limits each value to ±10 Nm and changes it by at most
+  40 Nm/s. After 150 ms without a fresh command the target returns to zero.
 
 When `is_delta` is false, `positions` contains absolute joint targets. When
 `is_delta` is true, `deltas` contains increments that are added to the current
@@ -526,20 +612,19 @@ Current limitations:
 - there is no command-source arbitration yet
 - there is no dedicated emergency-stop topic or service yet
 - the arm controller currently focuses on position-oriented commands
-- simulation backends are not implemented yet, although the interface is meant
-  to be reusable for future simulation or policy training
+- the MuJoCo backend currently covers fixed-base arm motion only
 
 ## Recommended Next Steps
 
 For long-term use, the following additions are recommended:
 
 - quantitative XR target, command, and measured-pose recording
-- gripper integration and hand retargeting
+- hand retargeting
 - a Python client library for testing and training scripts
 - a command arbitration layer for multiple command sources
 - a dedicated emergency-stop path
 - tighter, robot-specific joint limit tuning
-- a simulation adapter that preserves the same public ROS 2 interface
+- contact and whole-body simulation
 
 ## License and Usage
 
@@ -548,3 +633,134 @@ repository content. Please review and follow the license terms of the upstream
 Unitree packages and any local modifications in this repository.
 
 控制接口变更见[工作区中文修改日志](CHANGELOG_CN.md)。Quest 遥操作的安装和使用见 [XR README](src/g1_xr_teleop/README.md)，开发和验证记录见 [XR 中文修改日志](src/g1_xr_teleop/LOG_zh-CN.md)。
+
+### Quest recording session
+
+Run `./scripts/quest_sim.sh` in the workspace. This entry point uses only
+MuJoCo, both, relative and velocity, with ROS localhost domain 97. It prints
+the Wi-Fi URL and records local telemetry in `log/quest/<session>/session.jsonl`.
+The recorder is opt-in via G1_SIM_SESSION and is disabled on hardware. No camera
+images or audio are logged. Start with both controllers visible and released.
+
+For repeatable segments, release both grips for two seconds between tasks.
+Hold the left grip still for 5 s, move vertically over 10 cm for three 4 s
+cycles, repeat for three 2 s cycles, draw three 10 cm circles on the right,
+then exercise both arms and triggers. Keep the head and wrist orientation steady.
+Close the viewer or press Ctrl+C to generate segments.csv and samples.csv.
+
+To reprocess an existing log after sourcing the XR environment, run
+`python3 scripts/quest_report.py <session>/session.jsonl`. The script interpolates
+feedback at the PC target timestamp, rejects feedback gaps of 50 ms or more and
+compares the mapped XR target, commanded FK and measured FK. RMS uses 3D position
+without lag compensation. Component errors are vectors and their RMS values do
+not add linearly. Lag is a trajectory fit over a common time window, unavailable
+for short or still segments. It excludes upstream device and downstream display
+latency. Use `/usr/bin/python3 -I scripts/quest_plot.py <session>/samples.csv`
+with system matplotlib to generate tracking.png.
+
+### Quest 3 pure passthrough (simulation only)
+
+The [G1 Quest Reader guide](android/g1_quest_reader/README.md) covers the
+independent APK build, installation and USB probe. The monitor is visible
+through the headset's local color passthrough. No video is streamed.
+After installing, use one of the following from this workspace.
+
+```bash
+./scripts/quest_sim.sh passthrough usb  # G1 Quest Reader
+./scripts/quest_sim.sh native usb       # original Oculus Reader
+./scripts/quest_sim.sh                  # WebXR
+```
+
+Use Ctrl+C to finish each run and generate the plots. For wireless testing
+on a trusted LAN only, keep USB attached for the first command, allow the
+debugging prompt and wait for serial verification. Unplug the cable and
+replace IP with the printed address. Close the app before restoring USB.
+
+```bash
+./scripts/quest_wifi.sh start
+./scripts/quest_sim.sh passthrough wifi IP:5555
+log/phase9/platform-tools/adb -s IP:5555 shell am force-stop com.asanolab.g1.questreader
+./scripts/quest_wifi.sh stop IP:5555
+```
+
+The launch equivalent is `simulation:=true xr_backend:=passthrough` with
+`xr_transport:=usb` or `xr_transport:=wifi quest_serial:=IP:5555`. Both
+APK modes are blocked when simulation is false. WebXR remains the default.
+
+The 2026-12-23 passthrough tests used both + relative at 60 Hz. USB reached
+about 72 Hz with a maximum observed active update interval of 27.62 ms.
+Wi-Fi showed bursts of up to 20 events per control tick and two input
+interruptions during motion. Prefer USB. See `input_timing.json` for active
+segments. Intervals between observed counter changes exclude the final wait
+before a safety stop and do not measure full latency. Replay the analysis with
+`python3 scripts/quest_input_report.py PATH_TO_SESSION_JSONL`.
+
+### Quest native input (simulation only)
+
+WebXR remains the default. Native input uses the [Quest 3 beta fork](https://github.com/jborbik/oculus_reader/tree/9689484d319c4798e54d59509b192436647b7427)
+and Android Platform Tools. Use the phone Meta Horizon app and the headset
+administrator account. Select the headset icon, paired headset, Headset Settings,
+Developer Mode, On. Connect a USB data cable and accept Allow USB debugging on
+the headset. Do not enable Quest Link. See [Meta setup](https://developers.meta.com/vr/documentation/native/android/mobile-device-setup/?device=QUEST).
+
+After the workspace build, in the XR environment, run the USB probe before teleoperation.
+
+```bash
+cd ~/unitree_ros2/g1_control_ws
+source ~/.venvs/g1_xr_teleop/bin/activate
+source ../setup.sh
+export G1_ADB="$PWD/log/phase9/platform-tools/adb"
+"$G1_ADB" devices -l
+./scripts/quest_usb_setup.sh
+ros2 run g1_xr_teleop quest_probe --seconds 30
+./scripts/quest_sim.sh native usb
+```
+
+Use an absolute path to the official adb executable if installed elsewhere.
+The setup script verifies the pinned APK hash and skips any existing installation.
+The probe launches the APK if its process is absent and reads only tag wE9ryARX.
+If already open, resume it manually in the headset. Repeated launches have
+coincided with a native abort on Quest 3. It does not start ROS.
+A pale green screen with unlabeled blue panels was observed on the beta APK.
+No panel interaction is required. Check both virtual controllers and the probe
+output. The field `packet_hz` counts all arrivals and `hz` counts valid pairs.
+If Linux reports no permissions despite a correct device ACL, restart the ADB
+server when no other ADB jobs are running and accept the debugging dialog.
+Keep both controllers tracked. Release both grips after startup, lost tracking,
+right A or a timeout. Avoid the app's Lag On control. Try each grip, trigger,
+stick and face button. Check the surroundings before movement, since passthrough
+is not guaranteed. To close the app after the probe use
+`"$G1_ADB" -d shell am force-stop com.rail.oculus.teleop`.
+
+For a temporary classic ADB session, use only a trusted, isolated Wi-Fi LAN.
+This exposes an unencrypted debugging port to the LAN. Leave USB connected for
+`./scripts/quest_wifi.sh start`, then unplug after serial verification.
+After the test run `./scripts/quest_wifi.sh stop IP:5555` to return to USB.
+If Wi-Fi drops, reconnect USB and run `"$G1_ADB" -d usb`.
+
+For a previously authorized Wi-Fi ADB session on a trusted network, replace
+`IP:PORT` below with the actual connected Quest endpoint. Check the serial and
+unplug USB before measuring wireless performance. This does not enable network
+debugging by itself. Disable wireless debugging after testing.
+
+```bash
+ros2 run g1_xr_teleop quest_probe --transport wifi --serial IP:PORT
+./scripts/quest_sim.sh native wifi IP:PORT
+```
+
+The default `./scripts/quest_sim.sh` still starts WebXR. The two backends share
+XRFrame, relative/absolute mapping, IK, gripper and session logging. Native poses
+are already relative to the entire head rotation, including pitch and roll.
+Unlike WebXR head_yaw, this stream provides no independent head pose. Keep
+the head level. Absolute mode uses the same fixed waist offset and needs
+separate validation. The upstream serializer does not report stick clicks.
+An incomplete hand pair is rejected because upstream single-hand pose tags
+can refer to the other hand. Controller rate is measured from valid packet
+arrivals at the PC. ADB delivery delay and device capture time are not measured.
+
+Quest 3 test on 2026-12-23 with both arms in relative mode measured about
+60.3 valid packets/s over USB and 53.9–55.0 over Wi-Fi during movement.
+At 60 Hz control ticks, the longest observed gap between event counter
+updates was about 34 ms on USB and 150 ms on Wi-Fi. Use USB as the baseline.
+These are application-level observations, not motion-to-display latency.
+See CHANGELOG_CN.md for the two session directories and tracking results.

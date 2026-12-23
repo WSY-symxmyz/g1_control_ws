@@ -13,6 +13,9 @@ class ControllerInput:
     left_squeeze: float = 0.0
     right_squeeze: float = 0.0
     right_a_button: bool = False
+    right_b_button: bool = False
+    left_x_button: bool = False
+    left_y_button: bool = False
 
 
 @dataclass

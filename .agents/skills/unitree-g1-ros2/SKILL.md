@@ -38,6 +38,11 @@ For XR, use `src/g1_xr_teleop/README.md` and `src/g1_xr_teleop/LOG_zh-CN.md`.
 
 ## Ownership Boundaries
 
+PC2 is the G1's onboard computer. Develop and test on the external control PC
+where possible. Keep PC2 diagnostics read-only by default. Before changing PC2
+software, services, configuration or calibration, explain the need, impact and
+recovery options and obtain the operator's explicit approval for that change.
+
 Default to minimal changes in `cyclonedds_ws` and `example`. If changes are
 needed there, prefer narrowly scoped configuration or setup edits and explain
 why the official workspace must be touched.
