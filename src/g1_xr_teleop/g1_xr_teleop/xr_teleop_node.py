@@ -375,9 +375,9 @@ class G1XRTeleopNode(Node):
         )
 
     def _rotation_weight(self):
-        """Position first in simulated absolute mode. Five joints cannot meet both."""
+        """Position first in simulation. Five joints cannot meet a full pose."""
         value = self.get_parameter("ik_rotation_weight").value
-        if value == 0. and self.simulation and self.calibration.mode == "absolute":
+        if value == 0. and self.simulation:
             return 0.1
         return value
 

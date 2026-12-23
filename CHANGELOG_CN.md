@@ -4,6 +4,14 @@
 
 ## 2026-12-23
 
+### 六模型 absolute 与 relative 误差对照（合成输入）
+
+- 新增 mode_benchmark，走真实门控、标定、映射、IK 与 MuJoCo，输入为 72 Hz 合成手柄（0.5 mm、0.1° 噪声，头部持续运动）。动作为上下 10 cm、前后 8 cm、左右 8 cm、腕部滚转 40°，各 3 次，每次 4 s。原始结果在 src/g1_xr_teleop/mode_results.csv，144 行，IK 无拒绝。
+- 四种动作合并的位置 RMS，有工具侧（含 stock）absolute 1.3–1.6 mm、relative 3.0–4.8 mm。无工具侧 absolute 2.9 mm、relative 约 9.8 mm。姿态 RMS 有工具侧 5–7°，无工具侧 absolute 10.8°、relative 8.2°。
+- relative 改用 0.1 姿态权重后位置误差与 absolute 相同，说明差异来自 IK 权重，不是映射模式。据此将仿真 relative 的默认姿态权重也改为 0.1，实机仍为原值 0.5。设 ik_rotation_weight:=0.5 可复现旧结果。上述 relative 数值为修改前的 0.5。
+- 仅为慢速合成动作，不含真人、网络和快速运动。
+- **left 模型真人 absolute 仿真** log/quest/20261223-231237-GFd8m5：活动段 72.0 Hz、丢包 0、到达间隔最大 17.7 ms，左夹爪完成全行程。手速低于 0.1 m/s 时误差中位数左 1.3、右 2.6 mm。0.2–0.4 m/s 时 RMS 左 19.3、右 23.7 mm，0.4–0.8 m/s 时左 33.8、右 30.9 mm。整段 RMS 左 15.7–18.5、右 16.4–18.2 mm，拟合滞后 42–70 ms。右侧最大误差 94 mm 出现在重新接管后的限速追赶期。双手中途离开视野停止一次，恢复正常。
+
 ### Phase 11 直接 UDP、独立位姿与 absolute
 
 - **卡顿根因（已用对照确认）**：头显的 Settings 窗口（com.oculus.panelapp.settings）打开时，每 10.0 s 请求一次含 DFS 信道的全信道扫描，每次约 3.2 s，期间 Wi-Fi 反复停顿约 0.1–0.2 s。旧会话 z6zd2z 的 165 次停顿分成 13 组，周期和时长一致，两次运动中断都在组内。Settings 保持打开，仅关闭新 APK 的 Wi-Fi 低延迟锁时，UDP 出现 60 次超过 60 ms 的停顿，周期 10.03 s，同时 ping Quest 同步变慢，ping 路由器正常。开启该锁后为 0 次，最长 17.96 ms。因此仅改用 UDP 不能消除卡顿，低延迟锁是关键。

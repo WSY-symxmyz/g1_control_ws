@@ -38,6 +38,7 @@ setup(
             "xr_teleop_node = g1_xr_teleop.xr_teleop_node:main",
             "ik_offline_check = g1_xr_teleop.ik_offline_check:main",
             "tracking_benchmark = g1_xr_teleop.tracking_benchmark:main",
+            "mode_benchmark = g1_xr_teleop.mode_benchmark:main",
             "quest_probe = g1_xr_teleop.native_input:main",
         ],
     },

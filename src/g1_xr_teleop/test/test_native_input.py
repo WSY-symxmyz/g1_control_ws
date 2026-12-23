@@ -119,3 +119,11 @@ def test_apk_refuses_non_simulation_before_adb(backend):
     node = SimpleNamespace(simulation=False, get_parameter=lambda key: SimpleNamespace(value=backend))
     with pytest.raises(ValueError, match="simulated controller"):
         G1XRTeleopNode._make_xr_input(node)
+
+
+@pytest.mark.parametrize("simulation,value,expected", [(True, 0., .1), (True, .5, .5), (False, 0., 0.)])
+def test_rotation_weight_default_is_simulation_only(simulation, value, expected):
+    from types import SimpleNamespace
+    from g1_xr_teleop.xr_teleop_node import G1XRTeleopNode
+    node = SimpleNamespace(simulation=simulation, get_parameter=lambda key: SimpleNamespace(value=value))
+    assert G1XRTeleopNode._rotation_weight(node) == expected

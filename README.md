@@ -224,6 +224,7 @@ Run these offline checks with the same terminal setup, without the launch proces
 ros2 run g1_mujoco_sim gravity_benchmark both
 ros2 run g1_xr_teleop tracking_benchmark both
 ros2 run g1_xr_teleop tracking_benchmark both --case quest --mode velocity --seed 7
+ros2 run g1_xr_teleop mode_benchmark left --mode absolute relative
 ros2 run g1_xr_teleop ik_offline_check --urdf-model both --samples 100 --rate-hz 60
 python3 src/g1_xr_teleop/scripts/sim_smoke.py
 ```
@@ -714,8 +715,9 @@ from headset capture time, so delayed bursts are not treated as fresh. The 0.25 
 timeout is unchanged. The port is UDP 47110.
 
 `arm_tracking_mode:=auto` selects absolute for UDP and relative otherwise. In
-simulated absolute mode the IK orientation weight is 0.1 instead of 0.5, since five
-joints cannot meet a full pose. Override it with `ik_rotation_weight`.
+simulation the IK orientation weight is 0.1 instead of 0.5 in both modes, since five
+joints cannot meet a full pose. Set `ik_rotation_weight:=0.5` in the launch file to
+reproduce earlier relative results.
 
 Diagnose the link without ROS or a simulator. With USB attached, `--adb usb` records
 the same frames over both transports. Reports go to `log/quest/*-diag-*`.

@@ -48,7 +48,7 @@ def generate_launch_description():
         DeclareLaunchArgument("pose_frame", default_value="auto", choices=["auto", "world", "head"]),
         DeclareLaunchArgument("udp_port", default_value="47110"),
         DeclareLaunchArgument("ik_rotation_weight", default_value="0.0",
-                              description="0: 0.1 in simulated absolute mode, else the model value"),
+                              description="0: 0.1 in simulation, the model value on hardware"),
         DeclareLaunchArgument("xr_transport", default_value="usb", choices=["usb", "wifi"]),
         DeclareLaunchArgument("quest_serial", default_value=""),
         DeclareLaunchArgument("config_file", default_value=PathJoinSubstitution(
