@@ -14,6 +14,7 @@ g1_xr_teleop_node:
     enable_ik: false
     ik_backend: native_optimization
     ik_position_weight: 50.0
+    ik_rotation_weight: 0.0
     ik_regularization_weight: 0.02
     ik_smooth_weight: 0.1
     ik_max_nfev: 30
@@ -25,6 +26,15 @@ g1_xr_teleop_node:
     ik_max_rotation_error_rad: 2.0
     ik_filter_weights: [0.4, 0.3, 0.2, 0.1]
     arm_tracking_mode: relative
+    pose_frame: auto
+    udp_port: 47110
+    takeover_max_distance_m: 0.30
+    takeover_speed_mps: 0.25
+    takeover_far_distance_m: 1.2
+    takeover_far_speed_mps: 0.15
+    takeover_joint_rps: 0.6
+    takeover_turn_rps: 1.0
+    takeover_min_sec: 0.6
     arm_position_scale: 1.0
     arm_rotation_scale: 1.0
     enable_arm: true

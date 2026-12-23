@@ -117,6 +117,7 @@ class NativeOptimizationIK:
         max_acceptable_rotation_error_rad=2.0,
         filter_weights=(0.4, 0.3, 0.2, 0.1),
         urdf_model="both",
+        rotation_weight=0.0,
     ):
         try:
             import pinocchio as pin
@@ -136,7 +137,8 @@ class NativeOptimizationIK:
         self.urdf_model = urdf_model
         self.config = _MODEL_CONFIGS[arm_model]
         self.position_weight = float(position_weight)
-        self.rotation_weight = float(self.config.rotation_weight)
+        # Zero keeps the Unitree value for the arm model.
+        self.rotation_weight = float(rotation_weight or self.config.rotation_weight)
         self.regularization_weight = float(regularization_weight)
         self.smooth_weight = float(smooth_weight)
         self.max_nfev = int(max_nfev)

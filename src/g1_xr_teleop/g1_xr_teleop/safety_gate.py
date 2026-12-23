@@ -91,6 +91,8 @@ class SafetyGate:
             reasons.append("XR frame unavailable")
         elif not frame.motion_ready:
             reasons.append("XR motion data not ready")
+            if getattr(frame, "note", ""):
+                reasons.append(frame.note)
 
         if not controller_stream_healthy:
             reasons.append("XR controller command stream stale")

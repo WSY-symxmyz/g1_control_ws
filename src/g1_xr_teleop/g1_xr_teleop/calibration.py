@@ -1,4 +1,5 @@
 import math
+import time
 
 import numpy as np
 
@@ -14,7 +15,18 @@ class CalibrationState:
         mode="relative",
         position_scale=1.0,
         rotation_scale=1.0,
+        takeover=None,
     ):
+        """takeover: optional dict(max_distance_m, speed_mps, turn_rps, min_sec,
+        far_distance_m, far_speed_mps).
+
+        In absolute mode a grip blends in. Beyond max_distance_m the arm approaches
+        at far_speed_mps while the grip is held. Beyond far_distance_m, or always
+        when the far limit is absent, the grip is refused. Speeds are averages.
+        The blend peaks at 1.5 times the average.
+        """
+        self.takeover = takeover
+        self.message = ""
         self.mode = str(mode)
         self.position_scale = float(position_scale)
         self.rotation_scale = float(rotation_scale)
@@ -37,7 +49,10 @@ class CalibrationState:
         right_engaged,
         motion_ready,
         stream_healthy=True,
+        now=None,
     ):
+        self._now = time.monotonic() if now is None else now
+        self.message = ""
         if not motion_ready:
             self.reset("xr_motion_not_ready")
             return None, None, {"left": False, "right": False}
@@ -59,6 +74,12 @@ class CalibrationState:
     def reset(self, event="reset"):
         for side in self.SIDES:
             self._reset_side(side, event)
+
+    def approaching(self, side):
+        """A takeover is still blending on this side."""
+        state = self._sides[side]
+        return (state["state"] == "absolute_tracking" and "blend" in state
+                and self._now - state["blend"]["start"] < state["blend"]["duration"])
 
     def snapshot(self):
         return {
@@ -86,6 +107,8 @@ class CalibrationState:
 
         state = self._sides[side]
         if self.mode == "absolute":
+            if self.takeover is not None:
+                return self._take_over(side, state, xr_value, robot_pose)
             started = state["state"] != "absolute_tracking"
             state["state"] = "absolute_tracking"
             state["last_event"] = "tracking"
@@ -108,6 +131,60 @@ class CalibrationState:
         return self._relative_target(
             xr_value, state["xr_anchor"], state["robot_anchor"]
         ), captured
+
+    def _take_over(self, side, state, live, robot_pose):
+        """Start at the measured TCP pose and fade its offset out."""
+        if state["state"] == "takeover_refused":
+            self.message = state["refusal"]
+            return None, False
+        started = state["state"] != "absolute_tracking"
+        if started:
+            robot = self._validated_pose(robot_pose)
+            if robot is None:
+                self._reset_side(side, "robot_pose_unavailable")
+                return None, False
+            shift = robot[:3, 3] - live[:3, 3]
+            distance = float(np.linalg.norm(shift))
+            far = distance > self.takeover["max_distance_m"]
+            if far and distance > self.takeover.get("far_distance_m", 0.):
+                words = [f"{abs(v) * 100:.0f} cm {pair[int(v < 0)]}" for v, pair in zip(
+                    shift, (("forward", "back"), ("left", "right"), ("up", "down"))) if abs(v) > .05]
+                state["state"] = "takeover_refused"
+                state["last_event"] = "takeover_refused"
+                state["refusal"] = (f"{side} hand too far from the robot. Release, move "
+                                    + ", ".join(words) + ", grip again")
+                self.message = state["refusal"]
+                return None, False
+            speed = self.takeover["far_speed_mps" if far else "speed_mps"]
+            turn = self._rotation_vector(robot[:3, :3] @ live[:3, :3].T)
+            state["blend"] = dict(
+                start=self._now, shift=shift, turn=turn,
+                duration=max(self.takeover["min_sec"], distance / speed,
+                             float(np.linalg.norm(turn)) / self.takeover["turn_rps"]))
+            state["approach"] = (f"{side} arm is {distance * 100:.0f} cm away and approaching slowly. "
+                                 "Keep holding, release to stop") if far else ""
+            state["state"] = "absolute_tracking"
+            state["capture_count"] += 1
+        state["last_event"] = "tracking"
+        blend = state["blend"]
+        u = min(1., max(0., (self._now - blend["start"]) / blend["duration"]))
+        keep = 1. - u * u * (3. - 2. * u)
+        out = live.copy()
+        if keep > 0.:
+            self.message = self.message or state["approach"]
+            out[:3, 3] += keep * blend["shift"]
+            out[:3, :3] = self._rotation_matrix(keep * blend["turn"]) @ live[:3, :3]
+        return out, started
+
+    @staticmethod
+    def _rotation_vector(rotation):
+        from scipy.spatial.transform import Rotation
+        return Rotation.from_matrix(rotation).as_rotvec()
+
+    @staticmethod
+    def _rotation_matrix(vector):
+        from scipy.spatial.transform import Rotation
+        return Rotation.from_rotvec(vector).as_matrix()
 
     def _reset_side(self, side, event):
         state = self._sides[side]

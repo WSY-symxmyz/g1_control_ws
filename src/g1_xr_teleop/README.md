@@ -277,7 +277,10 @@ Hardware retains the original 30 Hz and 0.10 rad defaults.
 | `simulation` | `true` | MuJoCo. False enables hardware topics. |
 | `urdf_model` | `both` | both, left, right, mfc_only, stock, dex1 |
 | `sim_viewer` | `true` | Display the PC viewer. |
-| `xr_backend` | `webxr` | webxr, native (original APK) or passthrough (G1 Quest Reader). Both APKs require simulation and controllers. |
+| `xr_backend` | `webxr` | webxr, native (original APK), passthrough (G1 Quest Reader over ADB) or udp (G1 Quest Reader 2.0, direct). All but webxr require simulation and controllers. |
+| `pose_frame` | `auto` | world uses independent poses in a frozen operator frame. head keeps the original coupled mapping. auto is world for udp and for passthrough in absolute mode. |
+| `udp_port` | `47110` | Port for the udp backend. |
+| `ik_rotation_weight` | `0.0` | 0 uses 0.1 in simulated absolute mode and the model value otherwise. |
 | `xr_transport` | `usb` | USB or wifi ADB transport for native input. |
 | `quest_serial` | empty | Optional USB serial. Required connected IP:port for Wi-Fi. |
 | `sim_tracking` | `velocity` | Simulation only. Choose baseline, interpolated or velocity. |
@@ -291,7 +294,7 @@ Hardware retains the original 30 Hz and 0.10 rad defaults.
 | `enable_arm` | `true` | Enable arm target generation/publication. |
 | `enable_loco` | `true` | Enable locomotion target generation/publication. |
 | `arm_model` | `G1ARM5` | Select `G1ARM5` or `G1ARM7`. Must match `g1_control_interface`. |
-| `arm_tracking_mode` | `relative` | Select relative clutch or Unitree absolute wrist mapping. |
+| `arm_tracking_mode` | `auto` | relative clutch, absolute mapping, or auto (absolute for udp, else relative). |
 | `print_debug` | `false` | Print detailed one-Hz XR, IK, and measured tracking diagnostics. |
 
 Parameters that are normally tuned in `config/xr_teleop.yaml` include:
@@ -410,6 +413,12 @@ There are no relative anchors, but each squeeze rising edge still resets the IK
 filter and holds the current joints for one cycle. Re-engaging at a very
 different controller pose may then request a large motion, so absolute mode
 must be checked in simulation before robot use.
+
+With `pose_frame` world, absolute mode instead uses the operator frame frozen by
+holding left X. See [direct UDP](../../README.md#quest-3-direct-udp-simulation-only).
+In either frame a grip starts from the measured TCP pose and blends to the hand.
+Beyond `takeover_max_distance_m` the arm approaches slowly in simulation, up to
+`takeover_far_distance_m`. Otherwise the grip is refused until released.
 
 ## Debug Output
 

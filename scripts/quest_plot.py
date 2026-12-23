@@ -1,5 +1,6 @@
 """Run with /usr/bin/python3 -I and the samples.csv path."""
 import csv
+import json
 from pathlib import Path
 import sys
 import numpy as np
@@ -34,5 +35,11 @@ for a in ax:
     a.grid(alpha=.18)
     a.legend(loc="upper left",ncol=3,framealpha=.8)
     a.spines[["top","right"]].set_visible(False)
-fig.suptitle("Quest to MuJoCo   /   G1 both   /   relative tracking",fontsize=16)
+info = {}
+session = path.with_name("session.jsonl")
+if session.is_file():
+    with session.open() as f:
+        info = json.loads(f.readline())
+title = ["Quest to MuJoCo", "G1 " + info.get("model", "model unknown"), info.get("backend"), info.get("mode")]
+fig.suptitle("   /   ".join(x for x in title if x),fontsize=16)
 fig.savefig(path.with_name("tracking.png"),dpi=145)

@@ -1,0 +1,3 @@
+# Meta Quest 3 over USB, for the user logged in at this PC only (seat ACL).
+# 5012 and 5013 are the composite modes seen with and without USB debugging.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2833", ATTR{idProduct}=="5012|5013", TAG+="uaccess"

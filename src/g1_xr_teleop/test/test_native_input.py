@@ -112,7 +112,7 @@ def test_native_launch_once(monkeypatch, existing, reader, package, tag):
     assert start.call_count == int(not existing)
 
 
-@pytest.mark.parametrize("backend", ["native", "passthrough"])
+@pytest.mark.parametrize("backend", ["native", "passthrough", "udp"])
 def test_apk_refuses_non_simulation_before_adb(backend):
     from types import SimpleNamespace
     from g1_xr_teleop.xr_teleop_node import G1XRTeleopNode

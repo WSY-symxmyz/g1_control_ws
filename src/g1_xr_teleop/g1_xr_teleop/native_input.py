@@ -25,9 +25,18 @@ def pose(text):
             or np.linalg.norm(rot.T @ rot - np.eye(3)) > .01 or np.linalg.det(rot) < .99
             or not .02 < np.linalg.norm(mat[:3, 3]) < 2.):
         raise ValueError("Invalid controller pose")
+    return waist_pose(mat)
+
+
+def waist_pose(mat):
     result = BASIS @ mat @ BASIS.T
     result[:3, 3] += [.15, 0., .45]
     return result
+
+
+def head_relative(head, controller):
+    """The original coupled mapping from independent tracking-space poses."""
+    return waist_pose(np.linalg.inv(head) @ controller)
 
 
 def parse_packet(payload):

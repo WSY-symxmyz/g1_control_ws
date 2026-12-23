@@ -25,6 +25,7 @@ class XRFrame:
     left_wrist_pose: Optional[object] = None
     right_wrist_pose: Optional[object] = None
     controller: ControllerInput = field(default_factory=ControllerInput)
+    note: str = ""  # Why input is blocked, for the operator.
 
 
 @dataclass

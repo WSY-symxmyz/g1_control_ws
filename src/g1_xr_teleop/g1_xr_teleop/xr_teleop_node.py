@@ -20,9 +20,11 @@ from unitree_go.msg import MotorCmd, MotorCmds, MotorStates
 
 from .gripper_control import GripperControl, requested_openings
 from .arm_command_mapper import ArmCommandMapper
+from .approach_limit import ApproachLimit
 from .arm_hold_state import ArmHoldState
 from .arm_ik_adapter import ArmIKAdapter
 from .calibration import CalibrationState
+from .pose_source import make_input, resolve_pose_frame, resolve_tracking_mode
 from .loco_command_mapper import LocoCommandMapper
 from .safety_gate import SafetyGate, controller_stream_is_fresh
 from .teleop_types import ArmState, ControllerStatus
@@ -137,15 +139,35 @@ class G1XRTeleopNode(Node):
             "controller_value_change_age_sec": None,
         }
 
+        backend = self.get_parameter("xr_backend").value
+        mode = resolve_tracking_mode(self.get_parameter("arm_tracking_mode").value, backend)
+        self.pose_frame = resolve_pose_frame(
+            self.get_parameter("pose_frame").value, backend, mode)
+        takeover = None
+        if mode == "absolute":
+            takeover = dict(max_distance_m=self.get_parameter("takeover_max_distance_m").value,
+                            speed_mps=self.get_parameter("takeover_speed_mps").value,
+                            turn_rps=self.get_parameter("takeover_turn_rps").value,
+                            min_sec=self.get_parameter("takeover_min_sec").value)
+            if self.simulation:
+                # Straight-line approach without collision checks. Simulation only.
+                takeover.update(far_distance_m=self.get_parameter("takeover_far_distance_m").value,
+                                far_speed_mps=self.get_parameter("takeover_far_speed_mps").value)
+            if min(takeover.values()) <= 0:
+                raise ValueError("Takeover limits must be positive")
         self.calibration = CalibrationState(
-            self.get_parameter("arm_tracking_mode").value,
+            mode,
             self.get_parameter("arm_position_scale").value,
             self.get_parameter("arm_rotation_scale").value,
+            takeover,
         )
         self.arm_mapper = ArmCommandMapper(
             self.arm_joint_names,
             self.get_parameter("arm_command_duration_sec").value,
         )
+        self.takeover_message = ""
+        self.unreachable_since = None
+        self.approach_limit = ApproachLimit(self.get_parameter("takeover_joint_rps").value)
         self.arm_hold = ArmHoldState(len(self.arm_joint_names))
         self.loco_mapper = LocoCommandMapper(
             self.get_parameter("loco_max_vx").value,
@@ -161,8 +183,9 @@ class G1XRTeleopNode(Node):
             self.get_parameter("max_abs_joint_step_rad").value,
         )
 
-        self.xr_input = self._make_xr_input()
+        self._check_xr_backend()
         self.arm_ik = self._make_arm_ik()
+        self.xr_input = self._make_xr_input()
 
         period = 1.0 / float(self.get_parameter("control_rate_hz").value)
         if self.get_parameter("enable_gripper").value:
@@ -179,13 +202,15 @@ class G1XRTeleopNode(Node):
         path = os.getenv("G1_SIM_SESSION")
         if self.simulation and path and self.arm_model == "G1ARM5":
             from .session_log import SessionLog
-            self.record = SessionLog(path, self.urdf_model)
+            self.record = SessionLog(path, self.urdf_model, mode=self.calibration.mode,
+                                     pose_frame=self.pose_frame,
+                                     backend=self.get_parameter("xr_backend").value)
         self.timer = self.create_timer(period, self._on_timer)
         self.get_logger().info(
             "g1_xr_teleop started "
             f"(simulation={self.simulation}, urdf={self.urdf_model}, enable_xr={self.get_parameter('enable_xr').value}, "
             f"enable_ik={self.get_parameter('enable_ik').value}, arm_model={self.arm_model}, "
-            f"arm_tracking_mode={self.calibration.mode})"
+            f"arm_tracking_mode={self.calibration.mode}, pose_frame={self.pose_frame})"
         )
 
     def destroy_node(self):
@@ -202,6 +227,15 @@ class G1XRTeleopNode(Node):
         self.declare_parameter("xr_backend", "webxr")
         self.declare_parameter("xr_transport", "usb")
         self.declare_parameter("quest_serial", "")
+        self.declare_parameter("udp_port", 47110)
+        self.declare_parameter("pose_frame", "auto")
+        self.declare_parameter("takeover_max_distance_m", 0.30)
+        self.declare_parameter("takeover_speed_mps", 0.25)
+        self.declare_parameter("takeover_far_distance_m", 1.2)
+        self.declare_parameter("takeover_far_speed_mps", 0.15)
+        self.declare_parameter("takeover_joint_rps", 0.6)
+        self.declare_parameter("takeover_turn_rps", 1.0)
+        self.declare_parameter("takeover_min_sec", 0.6)
         self.declare_parameter("urdf_model", "both")
         self.declare_parameter("gravity_compensation", False)
         self.declare_parameter("gravity_reference", "actual")
@@ -215,6 +249,7 @@ class G1XRTeleopNode(Node):
         self.declare_parameter("enable_ik", False)
         self.declare_parameter("ik_backend", "native_optimization")
         self.declare_parameter("ik_position_weight", 50.0)
+        self.declare_parameter("ik_rotation_weight", 0.0)
         self.declare_parameter("ik_regularization_weight", 0.02)
         self.declare_parameter("ik_smooth_weight", 0.1)
         self.declare_parameter("ik_max_nfev", 30)
@@ -279,13 +314,21 @@ class G1XRTeleopNode(Node):
             ],
         )
 
-    def _make_xr_input(self):
+    def _check_xr_backend(self):
         backend = self.get_parameter("xr_backend").value
-        if backend not in ("native", "passthrough", "webxr"):
+        if backend not in ("native", "passthrough", "webxr", "udp"):
             raise ValueError("Unknown XR backend")
+        if backend != "webxr" and (
+                not self.simulation or self.get_parameter("input_mode").value != "controller"):
+            raise ValueError("Native Quest is limited to simulated controller input")
+        return backend
+
+    def _make_xr_input(self):
+        backend = G1XRTeleopNode._check_xr_backend(self)
+        if self.get_parameter("enable_xr").value and (
+                backend == "udp" or self.pose_frame == "world"):
+            return make_input(self, backend)
         if backend in ("native", "passthrough"):
-            if not self.simulation or self.get_parameter("input_mode").value != "controller":
-                raise ValueError("Native Quest is limited to simulated controller input")
             if self.get_parameter("enable_xr").value:
                 from .native_input import NativeInput
                 self.get_logger().info("Native Quest: head-relative poses, release both grips to arm")
@@ -309,6 +352,7 @@ class G1XRTeleopNode(Node):
             {
                 "urdf_model": self.urdf_model,
                 "position_weight": self.get_parameter("ik_position_weight").value,
+                "rotation_weight": self._rotation_weight(),
                 "regularization_weight": self.get_parameter(
                     "ik_regularization_weight"
                 ).value,
@@ -329,6 +373,13 @@ class G1XRTeleopNode(Node):
                 "filter_weights": self.get_parameter("ik_filter_weights").value,
             },
         )
+
+    def _rotation_weight(self):
+        """Position first in simulated absolute mode. Five joints cannot meet both."""
+        value = self.get_parameter("ik_rotation_weight").value
+        if value == 0. and self.simulation and self.calibration.mode == "absolute":
+            return 0.1
+        return value
 
     def _arm_joint_names(self):
         if self.arm_model == "G1ARM5":
@@ -422,9 +473,16 @@ class G1XRTeleopNode(Node):
             left_robot_pose, right_robot_pose = self.arm_ik.forward_kinematics(
                 current_positions
             )
+            xr_poses = [frame.left_wrist_pose, frame.right_wrist_pose]
+            if self.calibration.mode == "absolute" and self.arm_model == "G1ARM5":
+                # XR reports wrist orientation. Dex TCP has a half turn about local X.
+                # Copy, because an input may return the same frame twice.
+                for i, side in enumerate(("left", "right")):
+                    if side in self.tool_sides and xr_poses[i] is not None:
+                        xr_poses[i] = xr_poses[i].copy()
+                        xr_poses[i][:3, 1:3] *= -1
             left_wrist, right_wrist, transitions = self.calibration.update(
-                frame.left_wrist_pose,
-                frame.right_wrist_pose,
+                *xr_poses,
                 left_robot_pose,
                 right_robot_pose,
                 left_engaged=left_enabled,
@@ -432,11 +490,10 @@ class G1XRTeleopNode(Node):
                 motion_ready=frame.motion_ready,
                 stream_healthy=self._arm_xr_stream_healthy(xr_health),
             )
-            if self.calibration.mode == "absolute" and self.arm_model == "G1ARM5":
-                # XR reports wrist orientation. Dex TCP has a half turn about local X.
-                for side, pose in zip(("left", "right"), (left_wrist, right_wrist)):
-                    if side in self.tool_sides and pose is not None:
-                        pose[:3, 1:3] *= -1
+            if self.calibration.message != self.takeover_message:
+                self.takeover_message = self.calibration.message
+                if self.takeover_message:
+                    self.get_logger().warn(self.takeover_message)
             left_arm_enabled = left_enabled and left_wrist is not None
             right_arm_enabled = right_enabled and right_wrist is not None
             any_arm_enabled = left_arm_enabled or right_arm_enabled
@@ -484,6 +541,13 @@ class G1XRTeleopNode(Node):
                     current_positions,
                     current_velocities,
                 )
+                self._warn_unreachable(now)
+                if target_positions is not None:
+                    target_positions = self.approach_limit.apply(
+                        target_positions, current_positions,
+                        [self.calibration.approaching(side) if enabled else None for side, enabled
+                         in (("left", left_arm_enabled), ("right", right_arm_enabled))],
+                        1.0 / self.get_parameter("control_rate_hz").value)
                 target_positions = self.arm_hold.apply(
                     target_positions,
                     left_arm_enabled,
@@ -491,6 +555,8 @@ class G1XRTeleopNode(Node):
                 )
             elif any_controller_enabled:
                 target_positions = arm_hold_reference
+            if not any_arm_enabled:
+                self.approach_limit.last.clear()
 
         safe, reasons = self.safety_gate.evaluate(
             self.status,
@@ -506,7 +572,9 @@ class G1XRTeleopNode(Node):
             self.record.write(
                 tick=stamp.sec + stamp.nanosec*1e-9,
                 compute_ms=(time.monotonic()-now)*1000,
-                events=xr_debug.get("controller_events"), fresh=controller_stream_healthy,
+                events=xr_debug.get("controller_events"),
+                link={k: xr_debug[k] for k in ("seq", "age_ms", "rtt_ms", "calibrated", "lost", "faults")
+                      if k in xr_debug}, fresh=controller_stream_healthy,
                 grip=[float(frame.controller.left_squeeze), float(frame.controller.right_squeeze)],
                 trigger=[float(frame.controller.left_trigger), float(frame.controller.right_trigger)],
                 gripper={side: ctrl.position for side, ctrl in self.grippers.items()},
@@ -560,6 +628,20 @@ class G1XRTeleopNode(Node):
                 xr_health,
                 loco_debug_msg,
             )
+
+    def _warn_unreachable(self, now):
+        """Tell the operator once when the solver stays far from the hand."""
+        ik = self.arm_ik.diagnostic_snapshot()
+        error = max(ik.get("solver_left_position_error_m", 0.),
+                    ik.get("solver_right_position_error_m", 0.))
+        if error < .02:
+            self.unreachable_since = None
+        elif self.unreachable_since is None:
+            self.unreachable_since = now
+        elif now - self.unreachable_since > .5:
+            self.unreachable_since = math.inf
+            self.get_logger().warn(f"Hand beyond the arm's reach by about {error * 100:.0f} cm. "
+                                   "The arm follows as close as it can")
 
     def _current_positions_for_ik(self):
         if not self.arm_state.has_state:

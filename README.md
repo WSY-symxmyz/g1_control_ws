@@ -636,9 +636,9 @@ Unitree packages and any local modifications in this repository.
 
 ### Quest recording session
 
-Run `./scripts/quest_sim.sh` in the workspace. This entry point uses only
-MuJoCo, both, relative and velocity, with ROS localhost domain 97. It prints
-the Wi-Fi URL and records local telemetry in `log/quest/<session>/session.jsonl`.
+Run `./scripts/quest_sim.sh webxr` in the workspace. This entry point uses only
+MuJoCo and velocity tracking, with ROS localhost domain 97. Model and mode default
+to both and auto. It prints the Wi-Fi URL and records local telemetry in `log/quest/<session>/session.jsonl`.
 The recorder is opt-in via G1_SIM_SESSION and is disabled on hardware. No camera
 images or audio are logged. Start with both controllers visible and released.
 
@@ -658,6 +658,80 @@ for short or still segments. It excludes upstream device and downstream display
 latency. Use `/usr/bin/python3 -I scripts/quest_plot.py <session>/samples.csv`
 with system matplotlib to generate tracking.png.
 
+### Quest 3 direct UDP (simulation only)
+
+G1 Quest Reader 2.0 sends independent head and controller poses to this PC over
+authenticated UDP. After the one-time setup it needs no USB, ADB or browser.
+It is the default of `quest_sim.sh`. The launch file still defaults to WebXR.
+
+Live test on 2026-12-23, both, absolute, Wi-Fi without USB, simulation only: 72.0 Hz,
+no lost packets and a longest arrival interval of 19.8 ms over 84 s. TCP RMS was
+2.27 mm (right) and 3.16 mm (left) for vertical strokes of 25 to 27 cm. With the
+hands held still, turning the head by up to 122 degrees moved the controller
+positions by 1.1 and 1.3 mm RMS. Reaching beyond the arm adds error that no
+transport can remove. At hand speeds near 1 m/s the arm lags by roughly 30 to 70 mm. A ten-minute run has not been done.
+
+Keep the headset's Settings window closed. While open it scans Wi-Fi every 10 s,
+which stalled earlier wireless runs. The app requests low-latency Wi-Fi, which
+stopped those stalls in a controlled comparison.
+
+One-time setup with the USB cable attached:
+
+```bash
+./scripts/quest_udev.sh                   # persistent USB permission, needs sudo
+./scripts/quest_apk_build.sh
+./scripts/quest_passthrough_install.sh
+./scripts/quest_pair.sh                   # after opening the app once
+```
+
+Daily use, on the same Wi-Fi network:
+
+```bash
+./scripts/quest_sim.sh                                    # UDP, absolute mode, both
+./scripts/quest_sim.sh udp --mode relative --model left
+./scripts/quest_sim.sh udp --mode relative --frame head   # original head-coupled mapping
+```
+
+1. Open G1 Quest Reader in the headset. It finds the PC by broadcast. If the
+   network blocks broadcast, repeat `quest_pair.sh --peer PC_WIFI_IP`.
+2. Release both grips. Stand naturally, upper arms down, elbows at 90 degrees,
+   both controllers pointing forward, head level and facing forward.
+3. Hold left X for one second. The terminal prints `Calibrated` or the reason for
+   rejection. The frame is then frozen, and head motion no longer moves targets.
+4. Hold a grip to engage. The arm blends from its current pose to the hand. If they
+   are over 30 cm apart it approaches slowly while you hold, and stops on release.
+   This path has no collision check and exists only in simulation. Beyond 1.2 m,
+   or outside simulation beyond 30 cm, the grip is refused with a direction hint.
+5. Keep both controllers in view of the headset. Raised overhead or behind you they
+   are lost, and both arms stop after 0.3 s.
+6. Right A stops. After any stop, release both grips to re-arm. After a recenter,
+   tracking jump or app restart, calibrate again.
+
+Discovery does not grant control. A session needs the 32-byte key that
+`quest_pair.sh` copies over authorized USB (`~/.config/g1_quest/pair.key`, mode
+600). Packets use XChaCha20-Poly1305 with replay protection. Input age is measured
+from headset capture time, so delayed bursts are not treated as fresh. The 0.25 s
+timeout is unchanged. The port is UDP 47110.
+
+`arm_tracking_mode:=auto` selects absolute for UDP and relative otherwise. In
+simulated absolute mode the IK orientation weight is 0.1 instead of 0.5, since five
+joints cannot meet a full pose. Override it with `ik_rotation_weight`.
+
+Diagnose the link without ROS or a simulator. With USB attached, `--adb usb` records
+the same frames over both transports. Reports go to `log/quest/*-diag-*`.
+
+```bash
+python3 scripts/quest_diag.py --seconds 60 --adb usb --label udp_vs_usb
+python3 scripts/quest_diag.py --seconds 30 --fixed --label head_only
+```
+
+Checks without a headset (models run in domain 90 to 99):
+
+```bash
+python3 -m pytest -q src/g1_xr_teleop/test/test_quest_link.py
+python3 src/g1_xr_teleop/scripts/udp_smoke.py both
+```
+
 ### Quest 3 pure passthrough (simulation only)
 
 The [G1 Quest Reader guide](android/g1_quest_reader/README.md) covers the
@@ -668,7 +742,7 @@ After installing, use one of the following from this workspace.
 ```bash
 ./scripts/quest_sim.sh passthrough usb  # G1 Quest Reader
 ./scripts/quest_sim.sh native usb       # original Oculus Reader
-./scripts/quest_sim.sh                  # WebXR
+./scripts/quest_sim.sh webxr            # WebXR
 ```
 
 Use Ctrl+C to finish each run and generate the plots. For wireless testing
@@ -685,7 +759,7 @@ log/phase9/platform-tools/adb -s IP:5555 shell am force-stop com.asanolab.g1.que
 
 The launch equivalent is `simulation:=true xr_backend:=passthrough` with
 `xr_transport:=usb` or `xr_transport:=wifi quest_serial:=IP:5555`. Both
-APK modes are blocked when simulation is false. WebXR remains the default.
+APK modes are blocked when simulation is false. WebXR remains the launch default.
 
 The 2026-12-23 passthrough tests used both + relative at 60 Hz. USB reached
 about 72 Hz with a maximum observed active update interval of 27.62 ms.
@@ -748,7 +822,7 @@ ros2 run g1_xr_teleop quest_probe --transport wifi --serial IP:PORT
 ./scripts/quest_sim.sh native wifi IP:PORT
 ```
 
-The default `./scripts/quest_sim.sh` still starts WebXR. The two backends share
+`./scripts/quest_sim.sh webxr` starts WebXR. The two backends share
 XRFrame, relative/absolute mapping, IK, gripper and session logging. Native poses
 are already relative to the entire head rotation, including pitch and roll.
 Unlike WebXR head_yaw, this stream provides no independent head pose. Keep

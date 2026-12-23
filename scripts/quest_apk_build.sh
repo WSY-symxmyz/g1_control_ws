@@ -23,7 +23,7 @@ cp libg1reader.so "$llvm/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
   "$d/openxr_loader_for_android-1.1.53/jni/arm64-v8a/libopenxr_loader.so" "$lib/"
 "$llvm/bin/llvm-strip" --strip-unneeded "$lib"/*.so
 javac -source 8 -target 8 -bootclasspath "$jar" -d classes "$app/MainActivity.java"
-"$bt/d8" --min-api 29 --lib "$jar" --output . classes/com/asanolab/g1/questreader/MainActivity.class
+"$bt/d8" --min-api 29 --lib "$jar" --output . classes/com/asanolab/g1/questreader/*.class
 "$bt/aapt" package -f -M "$app/AndroidManifest.xml" -I "$jar" -F base.apk
 zip -q base.apk classes.dex "$lib"/*.so
 "$bt/zipalign" -f 4 base.apk aligned.apk

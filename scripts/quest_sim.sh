@@ -1,14 +1,31 @@
 #!/usr/bin/env bash
 # Fixed simulation-only entry point. No transport to the robot.
+# quest_sim.sh [udp|webxr|native|passthrough] [usb|wifi] [IP:port]
+#              [--mode relative|absolute] [--model NAME] [--frame auto|world|head] [--no-viewer]
 set -e
 cd "$(dirname "$0")/.."
+usage() { sed -n '3,4s/^# //p' "$0" >&2; exit 2; }
+mode=auto model=both frame=auto viewer=true
+args=()
+while (($#)); do
+    case "$1" in
+        --mode) mode=${2:?}; shift ;;
+        --model) model=${2:?}; shift ;;
+        --frame) frame=${2:?}; shift ;;
+        --no-viewer) viewer=false ;;
+        -*) usage ;;
+        *) args+=("$1") ;;
+    esac
+    shift
+done
+backend=${args[0]:-udp}
+transport=${args[1]:-usb}
+serial=${args[2]:-}
+case "$backend" in webxr|native|passthrough|udp) ;; *) usage ;; esac
 source "$HOME/.venvs/g1_xr_teleop/bin/activate"
 source ../setup.sh
 unset CYCLONEDDS_URI
 export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=97 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-backend=${1:-webxr}
-transport=${2:-usb}
-serial=${3:-}
 if [[ $backend == native || $backend == passthrough ]]; then
     export G1_ADB="${G1_ADB:-$PWD/log/phase9/platform-tools/adb}"
     if [[ ! -x "$G1_ADB" ]]; then export G1_ADB="$(command -v adb)"; fi
@@ -22,19 +39,22 @@ mkdir -p log/quest
 run=$(mktemp -d "$PWD/log/quest/$(date +%Y%m%d-%H%M%S)-XXXXXX")
 export G1_SIM_SESSION="$run/session.jsonl"
 echo "Data: $run"
-printf '%s %s\n' "$backend" "$transport" > "$run/input.txt"
+[[ $backend != udp ]] || transport=direct
+printf '%s %s %s %s %s\n' "$backend" "$transport" "$mode" "$model" "$frame" > "$run/input.txt"
 [[ $backend != webxr ]] || ip -o -4 addr show up | awk '$2 ~ /^wl/ {split($4,a,"/"); print "Quest: https://"a[1]":8012/?ws=wss://"a[1]":8012"}'
+[[ $backend != udp ]] || { transport=usb; echo "Open G1 Quest Reader in the headset. It connects by itself."; }
 trap 'echo "Stopping simulation..."' INT
 rc=0
-ros2 launch g1_xr_teleop g1_xr_teleop.launch.py simulation:=true urdf_model:=both \
-    xr_backend:="$backend" xr_transport:="$transport" \
+ros2 launch g1_xr_teleop g1_xr_teleop.launch.py simulation:=true urdf_model:="$model" \
+    xr_backend:="$backend" xr_transport:="$transport" pose_frame:="$frame" \
     ${serial:+quest_serial:="$serial"} \
-    arm_tracking_mode:=relative enable_xr:=true enable_ik:=true enable_arm:=true \
-    enable_gripper:=true enable_loco:=false sim_tracking:=velocity sim_viewer:=true || rc=$?
+    arm_tracking_mode:="$mode" enable_xr:=true enable_ik:=true enable_arm:=true \
+    enable_gripper:=true enable_loco:=false sim_tracking:=velocity sim_viewer:="$viewer" || rc=$?
 trap - INT
 if [[ -s "$G1_SIM_SESSION" ]]; then
     python3 scripts/quest_report.py "$G1_SIM_SESSION"
     if [[ $backend != webxr ]]; then python3 scripts/quest_input_report.py "$G1_SIM_SESSION"; fi
+    if [[ -s "$run/packets.csv" ]]; then python3 scripts/quest_timing.py "$run/packets.csv"; fi
     if [[ -s "$run/samples.csv" ]]; then
         /usr/bin/python3 -I scripts/quest_plot.py "$run/samples.csv" || echo "Plot unavailable. CSV saved."
     fi

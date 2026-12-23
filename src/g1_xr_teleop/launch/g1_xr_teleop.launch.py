@@ -12,7 +12,7 @@ def nodes(context):
         return LaunchConfiguration(name).perform(context)
 
     sim = value("simulation") == "true"
-    if not sim and value("xr_backend") in ("native", "passthrough"):
+    if not sim and value("xr_backend") != "webxr":
         raise ValueError("Native Quest currently supports simulation only")
     gravity = value("gravity_compensation")
     shared = dict(urdf_model=value("urdf_model"),
@@ -22,7 +22,9 @@ def nodes(context):
     xr = dict(shared, simulation=sim, xr_backend=value("xr_backend"),
               xr_transport=value("xr_transport"),
               quest_serial=ParameterValue(value("quest_serial"), value_type=str), arm_model=value("arm_model"),
-              ik_backend=value("ik_backend"), arm_tracking_mode=value("arm_tracking_mode"))
+              ik_backend=value("ik_backend"), pose_frame=value("pose_frame"),
+              udp_port=int(value("udp_port")),
+              ik_rotation_weight=float(value("ik_rotation_weight")), arm_tracking_mode=value("arm_tracking_mode"))
     for key in ("enable_xr", "enable_ik", "enable_gripper", "enable_arm", "enable_loco", "print_debug"):
         xr[key] = value(key) == "true"
     actions = []
@@ -42,7 +44,11 @@ def nodes(context):
 
 def generate_launch_description():
     args = [
-        DeclareLaunchArgument("xr_backend", default_value="webxr", choices=["webxr", "native", "passthrough"]),
+        DeclareLaunchArgument("xr_backend", default_value="webxr", choices=["webxr", "native", "passthrough", "udp"]),
+        DeclareLaunchArgument("pose_frame", default_value="auto", choices=["auto", "world", "head"]),
+        DeclareLaunchArgument("udp_port", default_value="47110"),
+        DeclareLaunchArgument("ik_rotation_weight", default_value="0.0",
+                              description="0: 0.1 in simulated absolute mode, else the model value"),
         DeclareLaunchArgument("xr_transport", default_value="usb", choices=["usb", "wifi"]),
         DeclareLaunchArgument("quest_serial", default_value=""),
         DeclareLaunchArgument("config_file", default_value=PathJoinSubstitution(
@@ -57,7 +63,7 @@ def generate_launch_description():
                               choices=["baseline", "interpolated", "velocity"]),
         DeclareLaunchArgument("sim_joint_speed", default_value="4.0"),
         DeclareLaunchArgument("arm_model", default_value="G1ARM5", choices=["G1ARM5", "G1ARM7"]),
-        DeclareLaunchArgument("arm_tracking_mode", default_value="relative", choices=["relative", "absolute"]),
+        DeclareLaunchArgument("arm_tracking_mode", default_value="auto", choices=["auto", "relative", "absolute"]),
         DeclareLaunchArgument("ik_backend", default_value="native_optimization",
                               choices=["native_optimization", "unitree_casadi"]),
     ]

@@ -2,7 +2,9 @@
 
 G1 Quest Reader is a Quest 3 controller source for local MuJoCo experiments.
 It submits only the OpenXR FB passthrough reconstruction layer. There is no
-virtual scene, UI, screen sharing, network socket or camera capture permission.
+virtual scene, UI, screen sharing or camera capture permission.
+Version 2.0 adds authenticated UDP to one paired PC. See the
+[workspace guide](../../README.md#quest-3-direct-udp-simulation-only).
 The Quest compositor shows the actual surroundings, including the PC display.
 Physical visibility depends on headset settings, exposure and room lighting.
 
@@ -53,6 +55,16 @@ G1QuestReader logs session state and layer initialization. Restrict debugging
 access to trusted hosts. A missing controller pair or loss of focus emits an
 invalid marker after a valid frame. The PC also gates stale input. No robot
 control path is enabled for this backend.
+
+## Direct link
+
+`app/src/g1_link.hpp` defines the packets and is mirrored by `quest_link.py`.
+Poses are OpenXR grip and view poses in STAGE space (LOCAL if unavailable) at the
+predicted display time. `quest_pair.sh` writes `link.conf` with the key into the
+app's external files folder. Without it UDP stays off and logcat still works.
+`--no-wifi-lock` disables the low-latency Wi-Fi request for comparison tests.
+`test_sender.cpp` runs the same link code on Linux. Monocypher 4.0.2 is included
+under its own licence in `third_party/monocypher`.
 
 ## Sources
 

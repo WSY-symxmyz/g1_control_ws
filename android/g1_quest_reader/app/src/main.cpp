@@ -1,11 +1,32 @@
-// G1 Quest Reader. Oculus Reader-compatible head-relative controller packets.
+// G1 Quest Reader. Independent head and controller poses in one tracking space,
+// sent over authenticated UDP and mirrored to logcat. The original head-relative
+// Oculus Reader line is kept as a USB fallback.
 // Only the runtime's reconstruction layer is submitted. No camera buffers are read.
 #include <android/log.h>
+#include <android_native_app_glue.h>
+#include <fstream>
 #include "XrApp.h"
+#include "g1_link.hpp"
 
 using Frame = OVRFW::ovrApplFrameIn;
 constexpr auto tag = "G1QuestPose";
 constexpr auto statusTag = "G1QuestReader";
+constexpr auto frameTag = "G1QuestFrame";
+static std::string dataPath;
+
+static void status(const char* text) { __android_log_write(ANDROID_LOG_INFO, statusTag, text); }
+
+static void base64(const uint8_t* in, size_t n, char* out) {
+    constexpr auto c = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = in[i] << 16 | (i + 1 < n ? in[i + 1] << 8 : 0) | (i + 2 < n ? in[i + 2] : 0);
+        *out++ = c[v >> 18];
+        *out++ = c[v >> 12 & 63];
+        *out++ = i + 1 < n ? c[v >> 6 & 63] : '=';
+        *out++ = i + 2 < n ? c[v & 63] : '=';
+    }
+    *out = 0;
+}
 
 class Reader : public OVRFW::XrApp {
     XrPassthroughFB passthrough = XR_NULL_HANDLE;
@@ -14,6 +35,99 @@ class Reader : public OVRFW::XrApp {
     PFN_xrDestroyPassthroughLayerFB destroyLayer = nullptr;
     bool focused = false;
     bool valid = false;
+    g1::Link link;
+    uint32_t generation = 1, stops = 0;
+    uint64_t frames = 0;
+    bool stopHeld = false;
+
+    // link.conf is written over authorized USB debugging. The key is never logged.
+    void startLink() {
+        std::ifstream file(dataPath + "/link.conf");
+        std::vector<std::string> peers;
+        uint8_t key[32]{};
+        bool keyed = false;
+        int port = g1::kPort;
+        for (std::string line; std::getline(file, line);) {
+            const auto cut = line.find('=');
+            if (cut == std::string::npos) continue;
+            const auto name = line.substr(0, cut), value = line.substr(cut + 1);
+            if (name == "key" && value.size() == 64 &&
+                value.find_first_not_of("0123456789abcdef") == std::string::npos) {
+                for (int i = 0; i < 32; ++i)
+                    key[i] = uint8_t(strtoul(value.substr(2 * i, 2).c_str(), nullptr, 16));
+                keyed = true;
+            } else if (name == "peer") peers.push_back(value);
+            else if (name == "port") port = atoi(value.c_str());
+        }
+        if (!keyed || port < 1024 || port > 65535) status("UDP off. Pair over USB first");
+        else if (link.start(key, peers, uint16_t(port), status)) status("UDP searching for paired PC");
+        else status("UDP socket failed");
+        crypto_wipe(key, sizeof key);
+    }
+
+    static g1::Pose convert(const XrPosef& p) {
+        return {{p.position.x, p.position.y, p.position.z},
+                {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w}};
+    }
+
+    static uint32_t bits(XrSpaceLocationFlags f, uint32_t validBit, uint32_t trackedBit) {
+        constexpr auto v = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        constexpr auto t = XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+        return ((f & v) == v ? validBit : 0) | ((f & t) == t ? trackedBit : 0);
+    }
+
+    void sendState() {
+        g1::Sample s;
+        s.sample_ns = g1::now_ns();
+        s.space_generation = generation;
+        s.stop_count = stops;
+        publish(s);
+    }
+
+    void publish(const g1::Sample& s) {
+        link.submit(s);
+        char text[24 + 4 * ((sizeof s + 2) / 3) + 1];
+        const int n = snprintf(text, 24, "%llu ", static_cast<unsigned long long>(++frames));
+        base64(reinterpret_cast<const uint8_t*>(&s), sizeof s, text + n);
+        __android_log_write(ANDROID_LOG_INFO, frameTag, text);
+    }
+
+    void sendFrame(const Frame& in) {
+        g1::Sample s;
+        const XrTime at = ToXrTime(in.PredictedDisplayTime);
+        s.sample_ns = g1::now_ns();
+        s.predicted_ns = at;
+        s.space_generation = generation;
+        s.flags = g1::FOCUSED | (GetStageSpace() != XR_NULL_HANDLE ? g1::STAGE : 0);
+        const auto h = GetSpaceLocVel(GetHeadSpace(), at).loc;
+        s.head = convert(h.pose);
+        s.flags |= bits(h.locationFlags, g1::HEAD_VALID, g1::HEAD_TRACKED);
+        if (ActionPoseIsActive(GripPoseAction, LeftHandPath)) {
+            const auto l = GetSpaceLocVel(LeftControllerGripSpace, at).loc;
+            s.left = convert(l.pose);
+            s.flags |= bits(l.locationFlags, g1::LEFT_VALID, g1::LEFT_TRACKED);
+        }
+        if (ActionPoseIsActive(GripPoseAction, RightHandPath)) {
+            const auto r = GetSpaceLocVel(RightControllerGripSpace, at).loc;
+            s.right = convert(r.pose);
+            s.flags |= bits(r.locationFlags, g1::RIGHT_VALID, g1::RIGHT_TRACKED);
+        }
+        const auto b = in.AllButtons;
+        s.buttons = (b & Frame::kButtonA ? g1::A : 0) | (b & Frame::kButtonB ? g1::B : 0) |
+            (b & Frame::kButtonX ? g1::X : 0) | (b & Frame::kButtonY ? g1::Y : 0) |
+            (b & Frame::kButtonMenu ? g1::MENU : 0) |
+            (b & Frame::kButtonLeftThumbStick ? g1::LSTICK : 0) |
+            (b & Frame::kButtonRightThumbStick ? g1::RSTICK : 0);
+        const bool stop = s.buttons & g1::A;
+        if (stop && !stopHeld) ++stops;
+        stopHeld = stop;
+        s.stop_count = stops;
+        s.lhand = {{in.LeftRemoteJoystick.x, in.LeftRemoteJoystick.y},
+                   in.LeftRemoteIndexTrigger, in.LeftRemoteGripTrigger};
+        s.rhand = {{in.RightRemoteJoystick.x, in.RightRemoteJoystick.y},
+                   in.RightRemoteIndexTrigger, in.RightRemoteGripTrigger};
+        publish(s);
+    }
 
     void invalidate() {
         if (valid) __android_log_write(ANDROID_LOG_INFO, tag, "&");
@@ -63,18 +177,31 @@ public:
             return false;
         }
         __android_log_write(ANDROID_LOG_INFO, statusTag, "Reconstruction layer ready");
+        if (!GetStageSpace()) GetCurrentSpace() = GetLocalSpace();
+        startLink();
         return true;
     }
 
     void SessionStateChanged(XrSessionState state) override {
         focused = state == XR_SESSION_STATE_FOCUSED;
-        if (!focused) invalidate();
+        if (!focused) {
+            invalidate();
+            sendState();
+        }
         __android_log_print(ANDROID_LOG_INFO, statusTag, "Session state %d", int(state));
+    }
+
+    void AppHandleEvent(XrEventDataBaseHeader* event) override {
+        if (event->type != XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) return;
+        ++generation;
+        status("Reference space changed. Recalibrate");
     }
 
     void SessionEnd() override {
         invalidate();
         focused = false;
+        sendState();
+        link.stop();
         if (layer) destroyLayer(layer);
         layer = XR_NULL_HANDLE;
         if (passthrough) destroy(passthrough);
@@ -92,6 +219,7 @@ public:
     }
 
     void Update(const Frame& in) override {
+        if (focused && layer) sendFrame(in);
         if (!focused || !layer || !in.LeftRemoteTracked || !in.RightRemoteTracked) {
             invalidate();
             return;
@@ -114,4 +242,8 @@ public:
         valid = true;
     }
 };
-ENTRY_POINT(Reader)
+
+void android_main(struct android_app* app) {
+    if (app->activity->externalDataPath) dataPath = app->activity->externalDataPath;
+    std::make_unique<Reader>()->Run(app);
+}
