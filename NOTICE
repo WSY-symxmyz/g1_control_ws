@@ -1,0 +1,24 @@
+G1 Control Workspace
+Copyright 2026 WSY-symxmyz
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The following parts come from others and keep their own terms:
+
+- G1 robot models and meshes in src/g1_changer_description and
+  src/g1_xr_teleop/g1_xr_teleop/assets: Unitree Robotics, from unitree_ros.
+  LICENSES/unitree-ros-models.txt
+- src/g1_xr_teleop/g1_xr_teleop/third_party/televuer: TeleVuer, Unitree Robotics, MIT.
+  LICENSES/televuer-MIT.txt
+- src/g1_xr_teleop/g1_xr_teleop/third_party/unitree_xr: from xr_teleoperate,
+  Copyright 2025 HangZhou YuShu Technology Co., Ltd. ("Unitree Robotics"), Apache-2.0.
+- Interfaces and message definitions used from unitree_ros2 (not included here):
+  Unitree Robotics, BSD-3-Clause. LICENSES/unitree-ros2-BSD-3-Clause.txt
+- android/g1_quest_reader follows the wire format of Oculus Reader, Apache-2.0.
+  android/g1_quest_reader/LICENSE
+- android/g1_quest_reader/third_party/monocypher: Monocypher, BSD-2-Clause or CC0.
+  android/g1_quest_reader/third_party/monocypher/LICENCE.md
+
+Meshes of the Dex1-1 gripper and the Intel RealSense D405 show products of their makers.
+They are included for simulation and are not covered by the Apache License of this
+repository. The Android and Meta SDKs are downloaded at build time under their own terms.

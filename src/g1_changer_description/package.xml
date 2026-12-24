@@ -4,7 +4,8 @@
   <version>0.2.0</version>
   <description>Six G1 23-DoF configurations, offline dynamics and visualization.</description>
   <maintainer email="developer@example.com">Local Developer</maintainer>
-  <license>Mixed (see README.md for asset provenance)</license>
+  <license>Apache-2.0</license>
+  <license>Models: see NOTICE</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
   <exec_depend>ament_index_python</exec_depend>

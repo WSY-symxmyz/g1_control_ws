@@ -199,6 +199,5 @@ They use the pairing key, so run `quest_pair.sh` first.
 
 ## License
 
-The packages declare their licenses in `package.xml`. Models and code from Unitree, the
-Oculus Reader and Monocypher keep their own licenses. The repository as a whole has no
-license file yet.
+[Apache License 2.0](LICENSE). Robot models, TeleVuer and other third-party parts keep
+their own terms, listed in [NOTICE](NOTICE).

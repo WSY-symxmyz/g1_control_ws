@@ -5,7 +5,7 @@
   <description>Unified arm and locomotion control interface for Unitree G1.</description>
 
   <maintainer email="developer@example.com">Local Developer</maintainer>
-  <license>BSD-3-Clause</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 

@@ -10,7 +10,9 @@
 - 新增 scripts/install.sh、scripts/env.sh、requirements.txt 和 requirements-webxr.txt。脚本不再依赖上级 setup.sh。原版 setup.sh 写死 foxy 和 enp3s0，克隆后无法直接使用。网卡按 192.168.123.x 地址自动识别，可用 G1_NET_IF、UNITREE_ROS2、G1_VENV 覆盖。
 - 补全依赖：PyNaCl 此前未写明，新环境还需要较新的 packaging 和 typing_extensions。package.xml 补充 unitree_hg、unitree_api、g1_control_interface、python3-yaml。
 - README 重写为安装、练习、真机和故障排除，新增 docs/QUICKSTART_CN.md。原有接口与参数说明移至 docs/REFERENCE.md。
-- 验证：在同一台电脑的全新目录中克隆宇树原版仓库，使用空的 HOME 和新虚拟环境安装。129 项 pytest、robot_smoke、stock、dex1、both 的 udp_smoke、quest_robot.sh --fake --check 和 quest_sim.sh 启动均通过。系统软件包、APK 构建和另一台电脑未验证。真机当时关机，新环境脚本只核对了 DDS 配置与原来等价。
+- 仓库采用 Apache-2.0，第三方部分见 NOTICE 和 LICENSES。
+- 推送后的代码对真机做只读检查通过：网卡自动识别正确，/lowstate 1052 Hz，最长间隔 7.7 ms。FSM 为 0，未测试控制。
+- 验证：在同一台电脑的全新目录中克隆宇树原版仓库，使用空的 HOME 和新虚拟环境安装。129 项 pytest、robot_smoke、stock、dex1、both 的 udp_smoke、quest_robot.sh --fake --check 和 quest_sim.sh 启动均通过。系统软件包、APK 构建和另一台电脑未验证。
 
 ### 首次戴头显的假机器人演练与活动范围调整（真机待测）
 
