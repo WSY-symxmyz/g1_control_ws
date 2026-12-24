@@ -4,6 +4,14 @@
 
 ## 2026-12-25
 
+### 部署整理
+
+- 双臂遥操（不含夹爪）的仿真与真机部分作为稳定基线，之后以修复问题为主。
+- 新增 scripts/install.sh、scripts/env.sh、requirements.txt 和 requirements-webxr.txt。脚本不再依赖上级 setup.sh。原版 setup.sh 写死 foxy 和 enp3s0，克隆后无法直接使用。网卡按 192.168.123.x 地址自动识别，可用 G1_NET_IF、UNITREE_ROS2、G1_VENV 覆盖。
+- 补全依赖：PyNaCl 此前未写明，新环境还需要较新的 packaging 和 typing_extensions。package.xml 补充 unitree_hg、unitree_api、g1_control_interface、python3-yaml。
+- README 重写为安装、练习、真机和故障排除，新增 docs/QUICKSTART_CN.md。原有接口与参数说明移至 docs/REFERENCE.md。
+- 验证：在同一台电脑的全新目录中克隆宇树原版仓库，使用空的 HOME 和新虚拟环境安装。129 项 pytest、robot_smoke、stock、dex1、both 的 udp_smoke、quest_robot.sh --fake --check 和 quest_sim.sh 启动均通过。系统软件包、APK 构建和另一台电脑未验证。真机当时关机，新环境脚本只核对了 DDS 配置与原来等价。
+
 ### 首次戴头显的假机器人演练与活动范围调整（真机待测）
 
 - left 模型、slow 档、228 s。72 Hz 输入 0 丢包。左臂 14 次停稳误差中位数 2.0、最大 4.6 mm。力矩拟合得到负载系数 0.97–1.00、摩擦 0.75–0.79 Nm，与设定值 1.0 和 0.8 相符。计算耗时 P99 18.5 ms，超过 16.7 ms 周期，未造成停止。
@@ -41,6 +49,7 @@
 - **修复贴近身体时的剧烈抖动**：左手用力靠近腹部时，碰撞保护每帧在不同滑动方向间切换，指令以 60 Hz 跳变。3.5 Hz 以上的关节速度，实机 0.38、孪生复现 0.37 rad/s，正常运动约 0.11。与速度档、摩擦补偿和间隙无关。
   - 距边界 12 mm 以内时，每周期步长上限由 0.06 改为 0.02 rad，并对步长取平均（0.3），平均后仍检查真实间隙。
   - 孪生中降到 0.12，再向内推 6 和 10 cm 同样平稳。六模型随机对抗无接触。离开边界时略慢，可能向外冲过约 0.8°，约 0.5 s 收敛。**实机待验证。**
+- **第六次实机，验证抖动修复**（left、默认设置、仅左手、73 s、0 丢包）：贴腹部停留约 5 s，最小间隙 6.4 mm，3.5 Hz 以上的关节速度为 0.08–0.09 rad/s，上次同等力度时为 0.17–0.37。误差中位数 4.6 mm。这次手最多比手臂多压 17 mm，上次剧烈抖动时为 79 mm，因此**用力压的情况仍只在孪生中验证**。右手未测。
 - 默认值：quest_robot.sh 为 normal、neck、absolute、5 mm、摩擦补偿开启。
 - 会话记录新增 hands，即限位前的手部目标。此前的评估只看限位后的目标，会漏掉这类误差。
 - 新增 quest_robot_eval.py（自动生成 evaluation.txt）、feature_smoke 的 protocol 和 reach 场景。

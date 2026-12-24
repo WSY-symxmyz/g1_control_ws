@@ -43,7 +43,7 @@ deactivate
 本机在已有的 g1_xr_teleop 虚拟环境中使用 pin 3.3.1。计算固定骨盆、重力沿 -Z、无外力的整机质量、质心、重力补偿、逆动力学和质量矩阵。整机统计包含固定骨盆惯量。转动关节使用 rad、Nm，滑动关节使用 m、N。无摩擦、控制器和驱动器辨识参数。
 
 ```bash
-source ~/.venvs/g1_xr_teleop/bin/activate
+source scripts/env.sh
 ros2 run g1_changer_description dynamics all
 cat > /tmp/g1_state.json <<'JSON'
 {
@@ -67,7 +67,7 @@ ros2 launch g1_changer_description display.launch.py config:=left opening:=0.75
 RViz 固定帧为 pelvis，opening 范围为 0 至 1。静态预览使用 /g1_preview 下的 joint_states、robot_description、tf 和 tf_static。rviz:=false 可单独运行状态发布。KDL 对根连杆惯量的警告不影响 TF。
 
 ```bash
-source ~/.venvs/g1_xr_teleop/bin/activate
+source scripts/env.sh
 ros2 run g1_changer_description gazebo_world right /tmp/g1_right.sdf --opening 0.75
 deactivate
 gz sim /tmp/g1_right.sdf

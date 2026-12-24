@@ -107,7 +107,7 @@ def trial(model, mode, case, seed=42, rotation_weight=None):
                 for s, p in zip(SIDES, pair)]
 
     position, rotation, rejected, seq, pending, peak = [], [], 0, 0, {}, 0.
-    measured, previous = sim.q, None
+    measured = sim.q
     next_sample = next_tick = 0.
     for i in range(round(END * 1000)):
         t = i / 1000

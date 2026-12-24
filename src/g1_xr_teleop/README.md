@@ -45,76 +45,16 @@ has been installed. Dexterous-hand retargeting is not included yet.
 
 ## Install
 
-### System prerequisites
-
-The parent `unitree_ros2` checkout, ROS 2 Humble, `cyclonedds_ws`, `example`,
-and `g1_control_ws` must already be present. Install the standard Python venv
-and certificate tools if needed:
+`scripts/install.sh` in the workspace root installs and builds everything. Add `--webxr`
+for the browser input described here. Pinned versions are in `requirements.txt` and
+`requirements-webxr.txt`. Every terminal then starts with
 
 ```bash
-sudo apt update
-sudo apt install python3-venv openssl
+cd ~/unitree_ros2/g1_control_ws
+source scripts/env.sh
 ```
 
-### Python virtual environment
-
-Use a venv with access to the system ROS Python packages. This avoids changing
-Ubuntu's system Python while still allowing `rclpy` to be imported:
-
-```bash
-python3 -m venv --system-site-packages ~/.venvs/g1_xr_teleop
-source ~/.venvs/g1_xr_teleop/bin/activate
-export PYTHONNOUSERSITE=1
-python3 -m pip install --upgrade pip "setuptools<80"
-```
-
-Install the versions used by the tested environment:
-
-```bash
-python3 -m pip install \
-  "mujoco==3.3.7" \
-  "numpy==2.2.6" \
-  "scipy==1.15.3" \
-  "pin==3.3.1" \
-  "vuer[all]==0.0.60" \
-  "params-proto==2.13.2" \
-  "opencv-python==5.0.0.93" \
-  "logging-mp==0.2.2"
-```
-
-`params-proto==2.13.2` is important because Vuer 0.0.60 uses an API removed in
-params-proto 3.x. The native IK uses ordinary Pinocchio and SciPy; it does not
-require `pinocchio.casadi`, CasADi, or Meshcat.
-
-Verify the environment:
-
-```bash
-python3 -m pip check
-python3 - <<'PY'
-import cv2
-import numpy
-import pinocchio
-import rclpy
-import scipy
-from vuer import Vuer
-
-print("rclpy: OK")
-print("numpy:", numpy.__version__)
-print("scipy:", scipy.__version__)
-print("pinocchio:", pinocchio.__version__)
-print("opencv:", cv2.__version__)
-print("Vuer: OK")
-PY
-```
-
-Every terminal that launches this package must activate the same venv before
-sourcing the ROS workspace:
-
-```bash
-source ~/.venvs/g1_xr_teleop/bin/activate
-export PYTHONNOUSERSITE=1
-source ~/unitree_ros2/setup.sh
-```
+`params-proto` stays at 2.x because Vuer 0.0.60 uses an API removed in 3.x.
 
 ### HTTPS certificate
 
@@ -199,17 +139,11 @@ be disabled.
 
 ## Build
 
-Build with the active venv interpreter so the installed ROS console script can
-import the venv-only Pinocchio installation:
+Build with the interpreter of the environment, so the installed programs find Pinocchio:
 
 ```bash
-cd ~/unitree_ros2
-source ~/.venvs/g1_xr_teleop/bin/activate
-export PYTHONNOUSERSITE=1
-source ./setup.sh
-cd g1_control_ws
-python3 /usr/bin/colcon build --packages-up-to g1_xr_teleop
-source install/setup.bash
+source scripts/env.sh
+python3 "$(command -v colcon)" build --packages-up-to g1_xr_teleop
 ```
 
 Confirm the interpreter path:
@@ -231,7 +165,7 @@ ros2 run g1_xr_teleop ik_offline_check \
 
 ## Start Quest XR
 
-1. Activate the venv and source `~/unitree_ros2/setup.sh`.
+1. Run `source scripts/env.sh` in the workspace root.
 2. Launch with `enable_xr:=true`; keep `simulation:=true` for a first deployment.
 3. Check that the current process owns port 8012:
 

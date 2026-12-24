@@ -30,18 +30,20 @@ esac
 [[ $box == none || $box == first || $box == wide ]] || { echo "Box must be none, first or wide" >&2; exit 2; }
 [[ $wear == head || $wear == neck ]] || { echo "Wear must be head or neck" >&2; exit 2; }
 [[ $gap =~ ^[0-9]+$ ]] && ((gap >= 5 && gap <= 50)) || { echo "Gap must be 5 to 50 mm" >&2; exit 2; }
-if [[ $wear == neck && ! -f ${XDG_CONFIG_HOME:-$HOME/.config}/g1_quest/wear_neck.json ]]; then
+if ((!check)) && [[ $wear == neck && ! -f ${XDG_CONFIG_HOME:-$HOME/.config}/g1_quest/wear_neck.json ]]; then
     echo "STOP: run scripts/quest_wear_setup.sh once, or use --wear head" >&2; exit 1
 fi
-source "$HOME/.venvs/g1_xr_teleop/bin/activate"
-source ../setup.sh >/dev/null
-source install/setup.bash
+source scripts/env.sh || exit 1
 unset ROS_LOCALHOST_ONLY ROS_DOMAIN_ID
 if ((fake)); then
     unset CYCLONEDDS_URI
     export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=97 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
     ./scripts/sim_dds_clean.sh
     echo "FAKE ROBOT. Isolated domain 97. Correct load, joint friction as measured on the real robot."
+fi
+if ((!fake)) && [[ -z $G1_NET_IF ]]; then
+    echo "STOP: no network interface has a 192.168.123.x address. Connect the robot cable and set the" >&2
+    echo "PC address, or name the interface with G1_NET_IF" >&2; exit 1
 fi
 if pgrep -f "xr_teleop_node|g1_controller_main" >/dev/null; then
     echo "STOP: a teleoperation or controller process is already running" >&2; exit 1

@@ -29,8 +29,7 @@ case "$backend" in webxr|native|passthrough|udp) ;; *) usage ;; esac
 if [[ $wear == neck && ! -f ${XDG_CONFIG_HOME:-$HOME/.config}/g1_quest/wear_neck.json ]]; then
     echo "STOP: run scripts/quest_wear_setup.sh once, or use --wear head" >&2; exit 1
 fi
-source "$HOME/.venvs/g1_xr_teleop/bin/activate"
-source ../setup.sh
+source scripts/env.sh || exit 1
 unset CYCLONEDDS_URI
 export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=97 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 ./scripts/sim_dds_clean.sh
@@ -64,7 +63,7 @@ if [[ -s "$G1_SIM_SESSION" ]]; then
     if [[ $backend != webxr ]]; then python3 scripts/quest_input_report.py "$G1_SIM_SESSION"; fi
     if [[ -s "$run/packets.csv" ]]; then python3 scripts/quest_timing.py "$run/packets.csv"; fi
     if [[ -s "$run/samples.csv" ]]; then
-        /usr/bin/python3 -I scripts/quest_plot.py "$run/samples.csv" || echo "Plot unavailable. CSV saved."
+        /usr/bin/python3 -I scripts/quest_plot.py "$run/samples.csv" || true
     fi
 fi
 exit "$rc"

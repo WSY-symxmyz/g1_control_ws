@@ -1,5 +1,4 @@
 """Link, clock, gating and frozen-frame tests. Loopback only."""
-import os
 from pathlib import Path
 import shutil
 import socket

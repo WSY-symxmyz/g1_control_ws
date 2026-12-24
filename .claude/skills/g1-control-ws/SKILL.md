@@ -91,8 +91,7 @@ installed scripts cannot import Pinocchio.
 
 ```bash
 cd ~/unitree_ros2/g1_control_ws
-source ~/.venvs/g1_xr_teleop/bin/activate
-source ../setup.sh
+source scripts/env.sh
 python3 /usr/bin/colcon build --packages-up-to g1_xr_teleop g1_mujoco_sim g1_changer_description
 source install/setup.bash
 unset CYCLONEDDS_URI
@@ -102,7 +101,7 @@ python3 src/g1_xr_teleop/scripts/native_smoke.py
 python3 src/g1_xr_teleop/scripts/sim_smoke.py
 ```
 
-- `../setup.sh` selects CycloneDDS on the robot's wired interface. That is the
+- `scripts/env.sh` selects CycloneDDS on the robot's wired interface. That is the
   hardware environment. The last two setup lines override it for simulation and must
   come after sourcing. Set them per shell, never globally.
 - Source and `install/` can differ. Rebuild after changes before launching.

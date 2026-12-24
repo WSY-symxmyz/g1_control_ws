@@ -1,0 +1,5 @@
+# Only for the WebXR input (quest_sim.sh webxr). params-proto 3 breaks vuer 0.0.60.
+vuer[all]==0.0.60
+params-proto==2.13.2
+opencv-python==5.0.0.93
+logging-mp==0.2.2

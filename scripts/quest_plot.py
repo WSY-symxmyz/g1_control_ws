@@ -11,6 +11,8 @@ import matplotlib.pyplot as plt
 path = Path(sys.argv[1])
 with path.open() as f:
     records = list(csv.DictReader(f))
+if not records:
+    raise SystemExit("No arm was moved in this run. Nothing to plot")
 start = min(float(row["t_s"]) for row in records)
 fig, ax = plt.subplots(3, 1, figsize=(13, 7), sharex=True, constrained_layout=True)
 for line, side in enumerate(("left", "right")):

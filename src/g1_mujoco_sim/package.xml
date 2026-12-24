@@ -16,6 +16,8 @@
   <depend>launch_ros</depend>
   <depend>rclpy</depend>
   <depend>unitree_go</depend>
+  <depend>unitree_hg</depend>
+  <depend>unitree_api</depend>
   <depend>std_msgs</depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-scipy</exec_depend>

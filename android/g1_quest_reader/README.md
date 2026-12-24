@@ -4,7 +4,7 @@ G1 Quest Reader is a Quest 3 controller source for local MuJoCo experiments.
 It submits only the OpenXR FB passthrough reconstruction layer. There is no
 virtual scene, UI, screen sharing or camera capture permission.
 Version 2.0 adds authenticated UDP to one paired PC. See the
-[workspace guide](../../README.md#quest-3-direct-udp-simulation-only).
+[workspace guide](../../docs/REFERENCE.md#quest-3-direct-udp).
 The Quest compositor shows the actual surroundings, including the PC display.
 Physical visibility depends on headset settings, exposure and room lighting.
 
@@ -30,8 +30,7 @@ package `com.asanolab.g1.questreader`. The original Oculus Reader is untouched.
 ## Usage
 
 ```bash
-source ~/.venvs/g1_xr_teleop/bin/activate
-source ../setup.sh
+source scripts/env.sh
 export G1_ADB="$PWD/log/phase9/platform-tools/adb"
 ros2 run g1_xr_teleop quest_probe --reader passthrough --seconds 15
 ./scripts/quest_sim.sh passthrough usb

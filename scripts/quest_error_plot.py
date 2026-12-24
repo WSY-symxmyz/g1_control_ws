@@ -111,7 +111,7 @@ def draw(folder, head, d):
         # Average the first seconds out: the arm is still travelling to the hand.
         settled = on[:, s] & (t > t[used[0]] + 5)
         reach = settled & (far[:, s] < 15)
-        stats[("left", "right")[s]] = {
+        stats[("left", "right")[s]] = {} if not settled.any() else {
             "total_median_mm": np.median(total[settled, s]), "total_rms_mm": np.sqrt(np.mean(total[settled, s]**2)),
             "follow_median_mm": np.median(follow[settled, s]),
             "follow_rms_mm": np.sqrt(np.mean(follow[settled, s]**2)),
@@ -129,9 +129,10 @@ def draw(folder, head, d):
         for ax in axes[:, s]:
             spans(ax, t, d["paused"], color="#ec4647", alpha=.16)
         x = stats[("left", "right")[s]]
-        axes[0, s].set_title(f"{SIDES[s] if head['model'] == 'left' else ('左手', '右手')[s]}\n"
-                             f"位置误差中位数 {x['total_median_mm'] / 10:.1f} cm，其中可追上的部分 "
-                             f"{x['follow_median_mm'] / 10:.1f} cm", loc="left", fontsize=12, color=INK)
+        summary = (f"位置误差中位数 {x['total_median_mm'] / 10:.1f} cm，其中可追上的部分 "
+                   f"{x['follow_median_mm'] / 10:.1f} cm") if settled.any() else "本次没有操作这只手"
+        axes[0, s].set_title(f"{SIDES[s] if head['model'] == 'left' else ('左手', '右手')[s]}\n{summary}",
+                             loc="left", fontsize=12, color=INK)
         axes[5, s].set_xlabel("时间 (s)")
     for ax, label in zip(axes[:, 0], (*labels, "位置误差 (cm)", "姿态误差 (°)", "头部水平\n移动 (cm)")):
         ax.set_ylabel(label)

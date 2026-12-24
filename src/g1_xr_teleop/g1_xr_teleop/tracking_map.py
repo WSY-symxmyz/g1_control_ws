@@ -14,7 +14,7 @@ import numpy as np
 
 from g1_changer_description import CONFIGS
 from g1_changer_description.arms import Gravity
-from g1_mujoco_sim.twin import REST, ArmPlant, ServoLaw
+from g1_mujoco_sim.twin import ArmPlant, ServoLaw
 from .clearance import ClearanceGuard
 from .native_optimization_ik import NativeOptimizationIK
 from .workspace import LOWER, UPPER
