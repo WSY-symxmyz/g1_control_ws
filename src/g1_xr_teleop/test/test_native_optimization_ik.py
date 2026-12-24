@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 
 from g1_xr_teleop.native_optimization_ik import NativeOptimizationIK
@@ -103,3 +104,19 @@ def test_near_zero_feedback_does_not_stall_trust_region():
             q, _ = ik.solve_ik(*poses, np.full(10, eps))
             assert ik.diagnostics.accepted
             assert .04 < np.max(abs(q)) <= .100001
+
+
+@pytest.mark.parametrize("model", ("both", "left", "mfc_only", "stock"))
+def test_analytic_jacobian_matches_differences(model):
+    ik = NativeOptimizationIK("G1ARM5", urdf_model=model, rotation_weight=.1)
+    rng = np.random.default_rng(2)
+    for _ in range(20):
+        q, other = rng.uniform(ik.lower * .8, ik.upper * .8, (2, 10))
+        target = ik.forward_kinematics(other)
+        if max(ik.pose_errors(q, *target)[k] for k in ("left_rotation_rad", "right_rotation_rad")) > 2.9:
+            continue
+        exact = ik._jacobian(q, *target, q)
+        eye = np.eye(10) * 1e-6
+        numeric = np.stack([(ik._residual(q + e, *target, q * 0) - ik._residual(q - e, *target, q * 0)) / 2e-6
+                            for e in eye], 1)
+        np.testing.assert_allclose(exact, numeric, atol=1e-4)

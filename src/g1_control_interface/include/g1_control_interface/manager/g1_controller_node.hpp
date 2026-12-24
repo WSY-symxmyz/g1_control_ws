@@ -40,6 +40,7 @@ class G1ControllerNode : public rclcpp::Node {
       arm_state_pub_;
   rclcpp::Publisher<g1_control_msgs::msg::ControllerStatus>::SharedPtr
       status_pub_;
+  unsigned status_tick_{0};
   rclcpp::TimerBase::SharedPtr status_timer_;
 
   rclcpp::Service<g1_control_msgs::srv::SetArmPose>::SharedPtr set_arm_pose_srv_;

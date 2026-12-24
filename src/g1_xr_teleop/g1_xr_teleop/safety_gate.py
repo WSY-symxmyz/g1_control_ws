@@ -118,6 +118,11 @@ class SafetyGate:
 
         return len(reasons) == 0, reasons
 
+    def require_release(self):
+        """Both grips must be released before either side is enabled again."""
+        if self.require_deadman:
+            self._rearm_required = {"left": True, "right": True}
+
     def rearm_required_sides(self):
         return [
             side

@@ -21,9 +21,16 @@ the stricter safety rule and report the difference.
 
 ## Safety boundary
 
-As of 2026-12-23 only offline computation, Quest input tests and MuJoCo are allowed.
-This holds until the user explicitly authorizes hardware work in chat. A plan, a
-README command or a passing test is not authorization.
+Default to offline computation, Quest input tests and MuJoCo. Hardware work needs the
+user's explicit authorization in chat for that session. A plan, a README command or a
+passing test is not authorization. The user authorized one arm teleoperation session
+with the left model on 2026-12-23. The operator starts it with
+`scripts/quest_robot.sh` and types MOVE. Never answer that prompt for them. Read-only
+subscriptions are fine. Run `robot_smoke.py` at 0.5, 1.0 and 1.5 rad/s and
+`guard_benchmark` after changing any hardware path, plus the matching
+`feature_smoke.py` scenario. `twin.ServoLaw` mirrors
+`ArmSdkController`, so change both together. Tune on the twin, not on the ideal
+simulator. Phase 14 and later wait until the user finishes the hardware setup.
 
 - Do not start `g1_control_interface`, pass `simulation:=false`, or publish to
   `/arm_sdk`, `/lowcmd`, `/api/sport/request` or the unprefixed `/g1/command/*`

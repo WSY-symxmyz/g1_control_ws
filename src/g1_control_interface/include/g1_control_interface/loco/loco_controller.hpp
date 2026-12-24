@@ -58,6 +58,7 @@ class LocoController {
   FsmInitializationState fsm_state_{FsmInitializationState::kUninitialized};
   bool fsm_ready_{false};
   bool interface_enabled_{true};
+  bool locked_{false};
   bool command_active_{false};
   bool command_pending_{false};
   double command_timeout_sec_{0.3};

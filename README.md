@@ -225,6 +225,8 @@ ros2 run g1_mujoco_sim gravity_benchmark both
 ros2 run g1_xr_teleop tracking_benchmark both
 ros2 run g1_xr_teleop tracking_benchmark both --case quest --mode velocity --seed 7
 ros2 run g1_xr_teleop mode_benchmark left --mode absolute relative
+ros2 run g1_xr_teleop guard_benchmark left --seconds 35
+ros2 run g1_xr_teleop tracking_map workspace --model left --out log/tracking_map
 ros2 run g1_xr_teleop ik_offline_check --urdf-model both --samples 100 --rate-hz 60
 python3 src/g1_xr_teleop/scripts/sim_smoke.py
 ```
@@ -237,6 +239,31 @@ for synthetic Quest input (seed 42). The latter had a 4.44 mm P95 and a
 
 [Phase 8 methods and results](src/g1_mujoco_sim/TRACKING.md) ·
 [Phase 7 gravity results](src/g1_mujoco_sim/RESULTS.md)
+
+## Hardware arm teleoperation from Quest
+
+**This moves the real robot.** Arms only, absolute mode, with an operator holding the
+emergency stop. The arms avoid the body and each other using the model. Cables, covers
+and surroundings are not checked. Use it only with the operator present.
+
+```bash
+./scripts/quest_robot.sh --check     # read-only checks, sends nothing
+./scripts/quest_robot.sh --fake      # rehearse on a MuJoCo robot, same programs
+./scripts/quest_robot.sh             # left model, normal speed, gripper off, asks for MOVE
+./scripts/quest_robot.sh --speed slow     # 0.5 rad/s. normal is 1.0, fast is 1.5
+./scripts/quest_robot.sh --gripper   # also commands the installed gripper
+./scripts/quest_robot.sh --box first # optional small hand area. Default is none
+./scripts/quest_robot.sh --wear head # headset over the eyes. Default is neck
+./scripts/quest_robot.sh --gap 20    # larger distance to the body in mm. Default is 5
+./scripts/quest_robot.sh --no-smooth # turn the joint friction compensation off
+./scripts/quest_wear_setup.sh        # measure the neck position once. Needed for the default
+```
+
+Nothing is commanded until a grip engages. Lower the arms before Ctrl+C, because the
+robot then returns them to its own pose. Logs go to `log/robot/`. Test changes first
+against the MuJoCo robot with `python3 src/g1_xr_teleop/scripts/robot_smoke.py` in the
+isolated simulation environment. `feature_smoke.py SCENARIO` in the same folder runs
+one focused fault scenario. Without a scenario it lists them.
 
 ## Hardware launch
 

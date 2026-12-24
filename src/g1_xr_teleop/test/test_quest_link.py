@@ -133,6 +133,33 @@ def test_absolute_needs_calibration_and_reports_reason():
     assert not f.s.operator.calibrated
 
 
+def test_operator_is_told_once_after_moving_away():
+    f = Feed()
+    f.calibrate()
+    ref = f.send(1, grips=(1., 1.))
+    at = [0., 0.]
+
+    def walk(x, z, hold):                 # A jump would clear the calibration
+        start = list(at)
+        for i in range(20):
+            at[:] = [a + (b - a) * (i + 1) / 20 for a, b in zip(start, (x, z))]
+            f.send(1, grips=(1., 1.), head=(at[0], 1.6, at[1]))
+        return f.send(hold, grips=(1., 1.), head=(at[0], 1.6, at[1]))
+
+    def moved():
+        return [x for x in f.log if x.startswith("Head moved")]
+    walk(0., -.05, 200)
+    walk(0., -.17, 30)                    # A short look is ignored
+    walk(0., 0., 20)
+    assert not moved()
+    frame = walk(0., -.17, 300)
+    assert len(moved()) == 1 and "17 cm forward" in moved()[0]
+    np.testing.assert_allclose(frame.left_wrist_pose, ref.left_wrist_pose)
+    walk(0., 0., 20)
+    walk(.15, 0., 300)
+    assert len(moved()) == 2 and "15 cm right" in moved()[1]
+
+
 @pytest.mark.parametrize("absolute", [True, False])
 def test_head_motion_does_not_move_targets(absolute):
     f = Feed(absolute)
@@ -427,4 +454,29 @@ def test_radio_stall(sender, stall, stops):
         process.wait()
         process.stdin.close()
         proxy.close()
+        source.close()
+
+
+def test_haptic_events_reach_the_headset(sender):
+    source = UdpInput(WorldStream(False), 0, KEY, log=lambda t: None)
+    process = subprocess.Popen([str(sender), KEY.hex(), str(source.receiver.port), "10", "127.0.0.1"],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        time.sleep(.8)
+        source.notify("engaged", (True, False))
+        assert process.stdout.readline().split() == ["haptic", "1", "1", "1"]
+        source.notify("warning", (False, True))
+        assert process.stdout.readline().split() == ["haptic", "2", "3", "2"]
+        # Losing focus while gripping reports a stop on both hands.
+        process.stdin.write("1 0 0 0 0 0 -1 1\n")
+        process.stdin.flush()
+        time.sleep(.2)
+        process.stdin.write("1 0 0 0 0 0 0 1\n")
+        process.stdin.flush()
+        assert process.stdout.readline().split()[2:] == ["4", "3"]
+    finally:
+        process.kill()
+        process.wait()
+        process.stdin.close()
+        process.stdout.close()
         source.close()

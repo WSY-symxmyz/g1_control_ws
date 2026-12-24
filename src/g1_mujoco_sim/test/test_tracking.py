@@ -18,7 +18,7 @@ def test_interpolation_and_hold(sim):
         vel = sim.velocity.copy()
         sim.advance_reference()
         assert np.allclose(sim.target-prev, .01/17)
-        assert np.max(abs(sim.velocity-vel)) <= .04000001
+        assert np.max(abs(sim.velocity-vel)) <= .20000001
     np.testing.assert_allclose(sim.target, start+.01)
     sim.command(start+.02)
     assert sim.feed_enabled.all()
@@ -40,7 +40,7 @@ def test_limits_and_independent_enable(sim):
         last = sim.target
         sim.advance_reference()
         assert np.max(abs(sim.target-last)) <= .00400001
-        assert np.max(abs(sim.velocity)) <= 1.
+        assert np.max(abs(sim.velocity)) <= 4.
     with pytest.raises(ValueError):
         sim.command([np.nan]*10)
     with pytest.raises(ValueError):

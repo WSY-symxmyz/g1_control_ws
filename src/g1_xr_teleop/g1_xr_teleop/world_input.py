@@ -25,15 +25,17 @@ class WorldStream:
     """
     CALIBRATION_HOLD = 1.0
     UNTRACKED_LIMIT = .3
+    MOVED_LIMIT = .10       # m of head displacement that offsets the hands noticeably
 
     def __init__(self, absolute, timeout=.25, neutral=(.343, 0., .095), head_relative=False,
-                 log=lambda text: None):
+                 log=lambda text: None, notify=lambda kind, sides: None, wear=None):
+        self.notify = notify
         self.absolute, self.timeout, self.log = absolute, timeout, log
         self.head_relative = head_relative
-        self.operator = OperatorFrame(neutral)
+        self.operator = OperatorFrame(neutral, wear)
         self.lock = threading.Lock()
         self.frame = XRFrame()
-        self.armed = False
+        self.armed = self.gripped = False
         self.stamp = self.tracked_at = 0.
         self.sample = self.poses = None
         self.count = self.bad = 0
@@ -42,11 +44,15 @@ class WorldStream:
         self.window = deque()
         self.hold_since = None
         self.hold_done = False
+        self.moved_since = None
+        self.moved_told = False
 
     def disarm(self, reason):
         if self.armed:
             self.faults[reason] = self.faults.get(reason, 0) + 1
             self.log("Input stopped: " + reason)
+            if self.gripped:
+                self.notify("stop", (True, True))
         self.armed = False
         self.error = reason
 
@@ -117,7 +123,9 @@ class WorldStream:
             right_a_button=bool(b & link.BUTTON_A), right_b_button=bool(b & link.BUTTON_B),
             left_x_button=bool(b & link.BUTTON_X), left_y_button=bool(b & link.BUTTON_Y))
         neutral = max(s.lhand[3], s.rhand[3]) < .1
+        self.gripped = not neutral
         self._calibration(s, captured, neutral)
+        self._head_moved(captured)
         if c.right_a_button:
             self.disarm("right A")
         elif neutral and not self.armed and time.monotonic() - captured <= self.timeout:
@@ -127,6 +135,21 @@ class WorldStream:
             self.armed = True
             self.error = ""
         self.frame = XRFrame(motion_ready=True, controller=c)
+
+    def _head_moved(self, now):
+        """Tell the operator once that the body left the calibrated place. Targets are unchanged."""
+        shift = self.operator.head_shift(self.poses[0])
+        distance = 0. if shift is None else float(np.hypot(*shift))
+        if distance < .7 * self.MOVED_LIMIT:
+            self.moved_since, self.moved_told = None, False
+        elif distance > self.MOVED_LIMIT and not self.moved_told:
+            self.moved_since = self.moved_since or now
+            if now - self.moved_since > 1.:
+                self.moved_told = True
+                words = [f"{abs(v) * 100:.0f} cm {pair[int(v < 0)]}" for v, pair in
+                         zip(shift, (("forward", "back"), ("left", "right"))) if abs(v) > .04]
+                self.log(f"{'Head' if self.operator.wear is None else 'Headset'} moved {', '.join(words)} since calibration, so the arms are offset from your "
+                         "body. Step back, or release and hold left X")
 
     def _calibration(self, s, now, neutral):
         """Hold left X for one second with both grips released."""
@@ -143,13 +166,16 @@ class WorldStream:
         self.hold_done = True
         if len(self.window) < 15:
             self.log("Calibration rejected: keep both controllers in view")
+            self.notify("warning", (True, True))
             return
         try:
             self.operator.calibrate(*zip(*[row[1:] for row in self.window]))
         except ValueError as exc:
             self.log(f"Calibration rejected: {exc}")
+            self.notify("warning", (True, True))
             return
         self.log(f"Calibrated {self.operator.snapshot()}")
+        self.notify("calibrated", (True, True))
 
     def read(self, now):
         with self.lock:
@@ -206,6 +232,7 @@ class UdpInput(WorldInput):
         self.trace = link.Trace(trace) if trace else None
         self.receiver = link.UdpReceiver(key or link.load_key(), stream.accept, port,
                                          trace=self.trace, log=log)
+        stream.notify = self.notify = self.receiver.notify
 
     def clock(self):
         return self.receiver.session.clock if self.receiver.session else None

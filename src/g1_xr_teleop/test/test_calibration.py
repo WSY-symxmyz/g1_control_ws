@@ -219,7 +219,7 @@ def test_far_takeover_is_slow_and_bounded():
 def test_approach_limit_holds_until_caught_up():
     from g1_xr_teleop.approach_limit import ApproachLimit
     limit = ApproachLimit(.6)
-    q, goal = np.zeros(10), np.r_[np.full(5, .5), np.full(5, .3)]
+    q, goal = np.zeros(10), np.r_[np.full(5, .28), np.full(5, .3)]
     previous = q
     for i in range(80):
         out = np.array(limit.apply(goal, q, (i < 10, False), 1 / 60))

@@ -3,6 +3,10 @@ string[] joint_names
 float64[] measured_positions
 float64[] target_positions
 float64[] commanded_positions
+float64[] kp
+float64[] kd
+float64[] feedforward_torques
+float64 weight
 bool control_active
 bool trajectory_mode
 bool release_after_motion

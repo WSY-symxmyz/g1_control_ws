@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -42,6 +43,9 @@ ArmSdkController::ArmSdkController(rclcpp::Node* node, ArmModel model,
         name == "waist_pitch") {
       kp_[i] = default_kp_ * waist_kp_scale_;
       kd_[i] = default_kd_ * waist_kd_scale_;
+    }
+    if (friction_push_[i] > 0.0 && friction_damping_ > 0.0) {
+      kd_[i] = std::min(friction_damping_, 5.0);
     }
   }
   limits_ = BuildJointLimits();
@@ -97,6 +101,13 @@ void ArmSdkController::LoadParameters(double control_period_sec) {
       "arm_lowstate_fresh_timeout_sec", 0.10);
   release_duration_sec_ =
       node_->declare_parameter<double>("arm_release_duration_sec", 2.0);
+  // Zero keeps arm_max_position_step_rad. The per-joint velocity limits still apply.
+  const double speed = node_->declare_parameter<double>("arm_speed_rps", 0.0);
+  if (speed > 0.0) {
+    max_position_step_rad_ = std::min(speed, 1.5) * control_period_sec_;
+  }
+  velocity_feedforward_ =
+      node_->declare_parameter<bool>("arm_velocity_feedforward", false);
   default_kp_ = node_->declare_parameter<double>("arm_default_kp", 60.0);
   default_kd_ = node_->declare_parameter<double>("arm_default_kd", 1.5);
   waist_kp_scale_ =
@@ -109,6 +120,37 @@ void ArmSdkController::LoadParameters(double control_period_sec) {
   const auto configured_names = node_->declare_parameter<std::vector<std::string>>(
       "arm_joint_names", default_names);
   joint_map_ = JointMap(configured_names);
+
+  // Slow motion sticks, because a small lead pushes less than the breakaway friction.
+  // The compensation follows the commanded motion and the remaining error.
+  const auto friction_names = node_->declare_parameter<std::vector<std::string>>(
+      "arm_friction_joints", std::vector<std::string>{});
+  const auto friction = node_->declare_parameter<std::vector<double>>(
+      "arm_friction_nm", std::vector<double>{});
+  friction_damping_ = node_->declare_parameter<double>("arm_friction_kd", 0.0);
+  if (friction_names.size() != friction.size()) {
+    throw std::invalid_argument("arm_friction_joints and arm_friction_nm differ in length");
+  }
+  friction_push_.assign(joint_map_.ordered_joint_names().size(), 0.0);
+  friction_velocity_.assign(friction_push_.size(), 0.0);
+  for (size_t i = 0; i < friction_names.size(); ++i) {
+    size_t index = 0;
+    if (!FindJointIndex(friction_names[i], index)) {
+      throw std::invalid_argument("unknown friction joint: " + friction_names[i]);
+    }
+    // Stay well below the 3 Nm of the position window.
+    friction_push_[index] = std::clamp(friction[i], 0.0, 0.8);
+  }
+}
+
+double ArmSdkController::FrictionPushLocked(size_t index, double velocity) {
+  constexpr double kFilter = 0.15;
+  constexpr double kSpeed = 0.1;
+  constexpr double kError = 0.015;
+  double& slow = friction_velocity_[index];
+  slow += kFilter * (velocity - slow);
+  const double error = commanded_positions_[index] - current_positions_[index];
+  return friction_push_[index] * std::tanh(slow / kSpeed + error / kError);
 }
 
 std::vector<JointLimit> ArmSdkController::BuildJointLimits() const {
@@ -147,8 +189,9 @@ std::vector<JointLimit> ArmSdkController::BuildJointLimits() const {
 }
 
 bool ArmSdkController::has_state() const {
+  // Reported as online, so a stale stream must not count.
   std::lock_guard<std::mutex> lock(mutex_);
-  return has_state_;
+  return LowStateFreshLocked(node_->now());
 }
 
 bool ArmSdkController::control_active() const {
@@ -316,7 +359,7 @@ bool ArmSdkController::release_control(double duration_sec,
 ArmState ArmSdkController::current_state() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return ArmState{joint_map_.ordered_joint_names(), current_positions_,
-                  current_velocities_, has_state_};
+                  current_velocities_, LowStateFreshLocked(node_->now())};
 }
 
 bool ArmSdkController::ValidateCommandShape(const ArmCommand& command,
@@ -561,10 +604,17 @@ void ArmSdkController::PublishControl() {
         active_source_ = CommandSource::kNone;
       }
     } else {
+      std::vector<double> velocity(commanded_positions_.size(), 0.0);
+      std::vector<double> moves(velocity), push(velocity);
       for (size_t i = 0; i < commanded_positions_.size(); ++i) {
         const double diff = target_positions_[i] - commanded_positions_[i];
-        commanded_positions_[i] +=
-            Clamp(diff, -MaxStepForJoint(i), MaxStepForJoint(i));
+        const double move = Clamp(diff, -MaxStepForJoint(i), MaxStepForJoint(i));
+        commanded_positions_[i] += move;
+        moves[i] = move;
+        if (velocity_feedforward_ && fresh &&
+            active_source_ == CommandSource::kServo) {
+          velocity[i] = move / control_period_sec_;
+        }
       }
 
       if (active_source_ == CommandSource::kService &&
@@ -580,13 +630,23 @@ void ArmSdkController::PublishControl() {
             joint_map_.to_motor_index(joint_map_.ordered_joint_names()[i]);
         cmd.motor_cmd[motor_index].q =
             static_cast<float>(commanded_positions_[i]);
-        cmd.motor_cmd[motor_index].dq = 0.0F;
+        cmd.motor_cmd[motor_index].dq = static_cast<float>(velocity[i]);
         cmd.motor_cmd[motor_index].kp = static_cast<float>(kp_[i]);
         cmd.motor_cmd[motor_index].kd = static_cast<float>(kd_[i]);
-        cmd.motor_cmd[motor_index].tau = static_cast<float>(torque_applied_[i]);
+        double torque = torque_applied_[i];
+        if (friction_push_[i] > 0.0 && use_torque) {
+          push[i] = FrictionPushLocked(i, moves[i] / control_period_sec_);
+          torque += push[i];
+        } else {
+          friction_velocity_[i] = 0.0;
+        }
+        cmd.motor_cmd[motor_index].tau = static_cast<float>(torque);
       }
       cmd.motor_cmd[joint_map_.not_used_joint_index()].q = 1.0F;
       debug_msg = BuildDebugLocked(commanded_positions_, now);
+      for (size_t i = 0; i < push.size(); ++i) {
+        debug_msg.feedforward_torques[i] += push[i];
+      }
       should_publish = true;
     }
   }
@@ -608,6 +668,15 @@ g1_control_msgs::msg::ArmCommandDebug ArmSdkController::BuildDebugLocked(
   msg.measured_positions = current_positions_;
   msg.target_positions = target_positions_;
   msg.commanded_positions = commanded_positions;
+  msg.kp = kp_;
+  msg.kd = kd_;
+  msg.feedforward_torques = torque_applied_;
+  msg.weight = mode_ == Mode::kReleasing ? release_weight_ : 1.0;
+  if (mode_ == Mode::kReleasing) {
+    for (double& torque : msg.feedforward_torques) {
+      torque *= release_weight_;
+    }
+  }
   msg.control_active = mode_ == Mode::kActiveHold ||
                        mode_ == Mode::kActiveMoving ||
                        mode_ == Mode::kReleasing;

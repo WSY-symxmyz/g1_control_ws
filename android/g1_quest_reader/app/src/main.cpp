@@ -39,6 +39,42 @@ class Reader : public OVRFW::XrApp {
     uint32_t generation = 1, stops = 0;
     uint64_t frames = 0;
     bool stopHeld = false;
+    XrAction haptic = XR_NULL_HANDLE;
+    uint32_t hapticSeen = 0;
+    int pulses = 0, hands = 0;
+    int64_t pulseLength = 0, pulseGap = 0, nextPulse = 0;
+
+    // engaged: one short. calibrated: two short. warning: three short. stop: one long.
+    void updateHaptics() {
+        const uint32_t status = link.haptic_status();
+        const int64_t now = g1::now_ns();
+        if (status >> 16 != hapticSeen >> 16) {
+            const int kind = status >> 8 & 255;
+            hands = status & 3;
+            pulses = kind == 2 ? 2 : kind == 3 ? 3 : 1;
+            pulseLength = kind == 4 ? 600000000 : 80000000;
+            pulseGap = pulseLength + 90000000;
+            nextPulse = now;
+            // A counter from an earlier session is not an event.
+            if (!hapticSeen && status >> 16 != 1) pulses = 0;
+        }
+        hapticSeen = status;
+        if (pulses <= 0 || now < nextPulse || !haptic) return;
+        --pulses;
+        nextPulse = now + pulseGap;
+        for (int side = 0; side < 2; ++side) {
+            if (!(hands >> side & 1)) continue;
+            XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
+            info.action = haptic;
+            info.subactionPath = side ? RightHandPath : LeftHandPath;
+            XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+            vibration.duration = pulseLength;
+            vibration.frequency = XR_FREQUENCY_UNSPECIFIED;
+            vibration.amplitude = .7f;
+            xrApplyHapticFeedback(GetSession(), &info,
+                                  reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
+        }
+    }
 
     // link.conf is written over authorized USB debugging. The key is never logged.
     void startLink() {
@@ -154,6 +190,18 @@ public:
         return extensions;
     }
 
+    std::unordered_map<XrPath, std::vector<XrActionSuggestedBinding>> GetSuggestedBindings(
+        XrInstance instance) override {
+        auto bindings = XrApp::GetSuggestedBindings(instance);
+        XrPath both[2] = {LeftHandPath, RightHandPath};
+        haptic = CreateAction(BaseActionSet, XR_ACTION_TYPE_VIBRATION_OUTPUT, "vibration", nullptr, 2, both);
+        XrPath touch = XR_NULL_PATH;
+        xrStringToPath(instance, "/interaction_profiles/oculus/touch_controller", &touch);
+        for (auto* path : {"/user/hand/left/output/haptic", "/user/hand/right/output/haptic"})
+            bindings[touch].push_back(ActionSuggestedBinding(haptic, path));
+        return bindings;
+    }
+
     bool SessionInit() override {
         PFN_xrCreatePassthroughFB create = nullptr;
         PFN_xrCreatePassthroughLayerFB createLayer = nullptr;
@@ -219,7 +267,10 @@ public:
     }
 
     void Update(const Frame& in) override {
-        if (focused && layer) sendFrame(in);
+        if (focused && layer) {
+            sendFrame(in);
+            updateHaptics();
+        }
         if (!focused || !layer || !in.LeftRemoteTracked || !in.RightRemoteTracked) {
             invalidate();
             return;

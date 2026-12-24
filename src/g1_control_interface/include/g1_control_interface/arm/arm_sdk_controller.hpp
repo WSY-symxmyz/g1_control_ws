@@ -119,11 +119,17 @@ class ArmSdkController {
   double max_position_step_rad_{0.01};
   double lowstate_fresh_timeout_sec_{0.10};
   double release_duration_sec_{2.0};
+  bool velocity_feedforward_{false};
+  // Extra push against joint friction. Zero, the default, turns it off for that joint.
+  std::vector<double> friction_push_;
+  std::vector<double> friction_velocity_;
+  double friction_damping_{0.0};
   double default_kp_{60.0};
   double default_kd_{1.5};
   double waist_kp_scale_{4.0};
   double waist_kd_scale_{4.0};
   double release_weight_{0.0};
+  double FrictionPushLocked(size_t index, double velocity);
   rclcpp::Time last_lowstate_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time release_start_time_{0, 0, RCL_ROS_TIME};
 };

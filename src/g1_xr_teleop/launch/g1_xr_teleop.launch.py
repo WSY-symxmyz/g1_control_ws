@@ -19,7 +19,7 @@ def nodes(context):
                   gravity_reference=value("gravity_reference"),
                   gravity_scale=float(value("gravity_scale")),
                   gravity_compensation=sim if gravity == "auto" else gravity == "true")
-    xr = dict(shared, simulation=sim, xr_backend=value("xr_backend"),
+    xr = dict(shared, simulation=sim, headset_wear=value("headset_wear"), xr_backend=value("xr_backend"),
               xr_transport=value("xr_transport"),
               quest_serial=ParameterValue(value("quest_serial"), value_type=str), arm_model=value("arm_model"),
               ik_backend=value("ik_backend"), pose_frame=value("pose_frame"),
@@ -28,6 +28,9 @@ def nodes(context):
     for key in ("enable_xr", "enable_ik", "enable_gripper", "enable_arm", "enable_loco", "print_debug"):
         xr[key] = value(key) == "true"
     actions = []
+    if sim and value("collision_guard") == "true":
+        xr.update(clearance_limit_m=.005, clearance_brake_sec=.12, ik_min_abduction_rad=.06, ik_restart_after=30,
+                  ik_reference="command")
     if sim:
         xr.update(enable_loco=False, control_rate_hz=60., ik_max_output_step_rad=.16)
         if value("sim_tracking") != "baseline":
@@ -44,9 +47,12 @@ def nodes(context):
 
 def generate_launch_description():
     args = [
+        DeclareLaunchArgument("headset_wear", default_value="head", choices=["head", "neck"]),
         DeclareLaunchArgument("xr_backend", default_value="webxr", choices=["webxr", "native", "passthrough", "udp"]),
         DeclareLaunchArgument("pose_frame", default_value="auto", choices=["auto", "world", "head"]),
         DeclareLaunchArgument("udp_port", default_value="47110"),
+        DeclareLaunchArgument("collision_guard", default_value="true", choices=["true", "false"],
+                              description="Simulation only: keep the arms off the body and each other"),
         DeclareLaunchArgument("ik_rotation_weight", default_value="0.0",
                               description="0: 0.1 in simulation, the model value on hardware"),
         DeclareLaunchArgument("xr_transport", default_value="usb", choices=["usb", "wifi"]),

@@ -25,7 +25,7 @@ for line, side in enumerate(("left", "right")):
         return np.insert(y, breaks, np.nan)
     for key, color in [("goal", "#778397"), ("actual", "#007970" if line==0 else "#b35616")]:
         ax[line].plot(split(t), split(data(key+"_z_m")*1000), lw=1.7 if key=="goal" else 1.1,
-                      label="XR target" if key=="goal" else "MuJoCo",color=color)
+                      label="XR target" if key=="goal" else "Measured",color=color)
     ax[line].set_ylabel(side.capitalize()+" TCP z (mm)")
     ax[-1].plot(split(t), split(data("error_mm")), lw=1., label=side.capitalize(), color=color)
 ax[-1].axhline(3,ls="--",lw=.9,color="#59687d",label="3 mm")
@@ -40,6 +40,6 @@ session = path.with_name("session.jsonl")
 if session.is_file():
     with session.open() as f:
         info = json.loads(f.readline())
-title = ["Quest to MuJoCo", "G1 " + info.get("model", "model unknown"), info.get("backend"), info.get("mode")]
+title = ["Quest to MuJoCo" if info.get("simulation", True) else "Quest to REAL G1", "G1 " + info.get("model", "model unknown"), info.get("backend"), info.get("mode")]
 fig.suptitle("   /   ".join(x for x in title if x),fontsize=16)
 fig.savefig(path.with_name("tracking.png"),dpi=145)

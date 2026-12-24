@@ -30,6 +30,8 @@ SAMPLE = struct.Struct("<7q4I29f")
 ECHO_BODY = struct.Struct("<Q3qI")
 KEY_FILE = Path.home() / ".config/g1_quest/pair.key"
 SO_TIMESTAMPNS = 35
+# Echo status: event count << 16 | kind << 8 | hands (1 left, 2 right).
+HAPTICS = dict(engaged=1, calibrated=2, warning=3, stop=4)
 
 
 @dataclass
@@ -176,6 +178,7 @@ class UdpReceiver:
     def __init__(self, key, sink, port=PORT, bind="0.0.0.0", trace=None, echo=True, log=print):
         self.key, self.sink, self.trace, self.echo, self.log = key, sink, trace, echo, log
         self.stats = dict(packets=0, lost=0, late=0, rejected=0, unpaired=0, sessions=0)
+        self.status = 0
         self.session = None
         self.pending = {}  # client nonce -> (session, welcome)
         self.warned = -1e9
@@ -278,7 +281,7 @@ class UdpReceiver:
         if self.echo:
             session.echo_seq += 1
             head = HEADER.pack(b"G1QL", 1, ECHO, 0, sid, session.echo_seq)
-            out = ECHO_BODY.pack(seq, sample.send_ns, rx, time.monotonic_ns(), 0)
+            out = ECHO_BODY.pack(seq, sample.send_ns, rx, time.monotonic_ns(), self.status)
             try:
                 self.sock.sendto(seal(session.tx_key, head, out), address)
             except OSError:
@@ -286,6 +289,11 @@ class UdpReceiver:
         if self.trace:
             c = session.clock
             self.trace(sample, rx, c)
+
+    def notify(self, kind, sides):
+        """Repeated in every echo until the next event, so packet loss is harmless."""
+        count = (self.status >> 16) + 1 & 0xffff
+        self.status = count << 16 | HAPTICS[kind] << 8 | (1 if sides[0] else 0) | (2 if sides[1] else 0)
 
     def close(self):
         self.running = False

@@ -28,6 +28,8 @@ from .pose_source import make_input, resolve_pose_frame, resolve_tracking_mode
 from .loco_command_mapper import LocoCommandMapper
 from .safety_gate import SafetyGate, controller_stream_is_fresh
 from .teleop_types import ArmState, ControllerStatus
+from .stall_guard import StallGuard
+from .workspace import BOXES, Workspace
 from .xr_input_adapter import XRInputAdapter
 
 
@@ -167,6 +169,22 @@ class G1XRTeleopNode(Node):
         )
         self.takeover_message = ""
         self.unreachable_since = None
+        self.stop_hold = None
+        self.engaged_once = self.feedback_lost = False
+        self.ik_reference = self.get_parameter("ik_reference").value
+        if self.ik_reference not in ("measured", "command"):
+            raise ValueError("ik_reference must be measured or command")
+        self.last_arm_target = None
+        self.stall = StallGuard() if self.get_parameter("stall_guard").value else None
+        self.clearance = None
+        if self.get_parameter("clearance_limit_m").value > 0.:
+            from .clearance import ClearanceGuard
+            self.clearance = ClearanceGuard(
+                self.urdf_model, self.get_parameter("clearance_limit_m").value,
+                1.0 / self.get_parameter("control_rate_hz").value,
+                self.get_parameter("clearance_brake_sec").value)
+        self.workspace = (Workspace(*BOXES[self.get_parameter("workspace_box").value])
+                          if self.get_parameter("workspace_limit").value else None)
         self.approach_limit = ApproachLimit(self.get_parameter("takeover_joint_rps").value)
         self.arm_hold = ArmHoldState(len(self.arm_joint_names))
         self.loco_mapper = LocoCommandMapper(
@@ -199,10 +217,11 @@ class G1XRTeleopNode(Node):
                         MotorCmds, f"{prefix}/dex1/{side}/cmd", arm_qos)
             self.gripper_timer = self.create_timer(period, self._gripper_tick)
         self.record = None
-        path = os.getenv("G1_SIM_SESSION")
-        if self.simulation and path and self.arm_model == "G1ARM5":
+        path = os.getenv("G1_SIM_SESSION" if self.simulation else "G1_ROBOT_SESSION")
+        if path and self.arm_model == "G1ARM5":
             from .session_log import SessionLog
             self.record = SessionLog(path, self.urdf_model, mode=self.calibration.mode,
+                                     simulation=self.simulation,
                                      pose_frame=self.pose_frame,
                                      backend=self.get_parameter("xr_backend").value)
         self.timer = self.create_timer(period, self._on_timer)
@@ -228,6 +247,18 @@ class G1XRTeleopNode(Node):
         self.declare_parameter("xr_transport", "usb")
         self.declare_parameter("quest_serial", "")
         self.declare_parameter("udp_port", 47110)
+        self.declare_parameter("allow_hardware_quest", False)
+        self.declare_parameter("workspace_limit", False)
+        self.declare_parameter("workspace_box", "none")
+        self.declare_parameter("clearance_limit_m", 0.0)
+        self.declare_parameter("headset_wear", "head")
+        self.declare_parameter("clearance_brake_sec", 0.25)
+        self.declare_parameter("ik_reference", "measured")
+        self.declare_parameter("stall_guard", False)
+        self.declare_parameter("ik_min_abduction_rad", -10.0)
+        self.declare_parameter("ik_joint_lower", [-10.0] * 10)
+        self.declare_parameter("ik_joint_upper", [10.0] * 10)
+        self.declare_parameter("ik_restart_after", 0)
         self.declare_parameter("pose_frame", "auto")
         self.declare_parameter("takeover_max_distance_m", 0.30)
         self.declare_parameter("takeover_speed_mps", 0.25)
@@ -318,9 +349,17 @@ class G1XRTeleopNode(Node):
         backend = self.get_parameter("xr_backend").value
         if backend not in ("native", "passthrough", "webxr", "udp"):
             raise ValueError("Unknown XR backend")
-        if backend != "webxr" and (
-                not self.simulation or self.get_parameter("input_mode").value != "controller"):
+        if backend != "webxr" and self.get_parameter("input_mode").value != "controller":
             raise ValueError("Native Quest is limited to simulated controller input")
+        if backend != "webxr" and not self.simulation:
+            # Only scripts/quest_robot.sh sets this, after an operator confirmation.
+            if backend != "udp" or self.get_parameter("allow_hardware_quest").value is not True:
+                raise ValueError("Native Quest is limited to simulated controller input")
+            if (self.get_parameter("enable_loco").value or self.gravity is None
+                    or not self.get_parameter("require_deadman").value
+                    or self.clearance is None
+                    or self.calibration.mode != "absolute"):
+                raise ValueError("Hardware UDP needs absolute mode, gravity, deadman and no locomotion")
         return backend
 
     def _make_xr_input(self):
@@ -353,6 +392,10 @@ class G1XRTeleopNode(Node):
                 "urdf_model": self.urdf_model,
                 "position_weight": self.get_parameter("ik_position_weight").value,
                 "rotation_weight": self._rotation_weight(),
+                "restart_after": self.get_parameter("ik_restart_after").value,
+                "min_abduction_rad": self.get_parameter("ik_min_abduction_rad").value,
+                **({key: list(self.get_parameter("ik_" + key).value) for key in ("joint_lower", "joint_upper")}
+                   if self.arm_model == "G1ARM5" else {}),
                 "regularization_weight": self.get_parameter(
                     "ik_regularization_weight"
                 ).value,
@@ -449,6 +492,15 @@ class G1XRTeleopNode(Node):
             self.arm_state.has_state = False
         if now - self.status_at > .5:
             self.status.lowstate_online = False
+        if self.engaged_once and not (self.arm_state.has_state and self.status.lowstate_online):
+            # The robot moved unseen. Do not resume on a held grip.
+            if not self.feedback_lost:
+                self.get_logger().error("Robot feedback lost. Release both grips to continue")
+                self._notify("stop", (True, True))
+            self.feedback_lost = True
+            self.safety_gate.require_release()
+        else:
+            self.feedback_lost = False
         frame = self.xr_input.get_frame()
         stamp = self.get_clock().now().to_msg()
         xr_debug = self.xr_input.debug_snapshot()
@@ -474,6 +526,10 @@ class G1XRTeleopNode(Node):
                 current_positions
             )
             xr_poses = [frame.left_wrist_pose, frame.right_wrist_pose]
+            if self.workspace is not None and self.calibration.mode == "absolute":
+                xr_poses = self.workspace.clamp(xr_poses)
+                if self.workspace.message and any_controller_enabled:
+                    self.get_logger().warn(self.workspace.message)
             if self.calibration.mode == "absolute" and self.arm_model == "G1ARM5":
                 # XR reports wrist orientation. Dex TCP has a half turn about local X.
                 # Copy, because an input may return the same frame twice.
@@ -494,9 +550,14 @@ class G1XRTeleopNode(Node):
                 self.takeover_message = self.calibration.message
                 if self.takeover_message:
                     self.get_logger().warn(self.takeover_message)
+                    if "too far" in self.takeover_message:
+                        self._notify("warning", [side in self.takeover_message.split()[0]
+                                                 for side in ("left", "right")])
             left_arm_enabled = left_enabled and left_wrist is not None
             right_arm_enabled = right_enabled and right_wrist is not None
             any_arm_enabled = left_arm_enabled or right_arm_enabled
+            # A refused grip must not take over the hardware arms.
+            self.engaged_once |= any_arm_enabled
             arm_hold_reference = self.arm_hold.update(
                 current_positions,
                 left_arm_enabled,
@@ -517,6 +578,7 @@ class G1XRTeleopNode(Node):
                     right_arm_enabled,
                 )
             if any(transitions.values()):
+                self._notify("engaged", [transitions["left"], transitions["right"]])
                 self.arm_ik.reset(current_positions)
                 changed_sides = ",".join(
                     side for side, changed in transitions.items() if changed
@@ -535,10 +597,11 @@ class G1XRTeleopNode(Node):
                 and left_ik_target is not None
                 and right_ik_target is not None
             ):
+                reference = self._ik_start(current_positions, left_arm_enabled, right_arm_enabled)
                 target_positions = self.arm_ik.solve(
                     left_ik_target,
                     right_ik_target,
-                    current_positions,
+                    reference,
                     current_velocities,
                 )
                 self._warn_unreachable(now)
@@ -548,15 +611,42 @@ class G1XRTeleopNode(Node):
                         [self.calibration.approaching(side) if enabled else None for side, enabled
                          in (("left", left_arm_enabled), ("right", right_arm_enabled))],
                         1.0 / self.get_parameter("control_rate_hz").value)
+                    if self.clearance is not None:
+                        target_positions = self.clearance.apply(
+                            target_positions, reference, (left_arm_enabled, right_arm_enabled), current_positions,
+                            self.approach_limit.caps(1.0 / self.get_parameter("control_rate_hz").value))
+                        self.approach_limit.follow(target_positions)
+                        if self.clearance.message:
+                            self.get_logger().warn(self.clearance.message)
+                            self._notify("warning", self.clearance.active)
+                    if self.stall is not None and current_velocities is not None:
+                        target_positions = self.stall.apply(
+                            target_positions, current_positions, current_velocities,
+                            (left_arm_enabled, right_arm_enabled), now)
+                        if self.stall.message:
+                            self.get_logger().error(self.stall.message)
+                            self._notify("stop", [h is not None for h in self.stall.held])
+                if target_positions is not None and self.ik_reference == "command":
+                    # The arm lags a command that was built from the last command. The
+                    # controller follows within its own window, so shorten the lead here
+                    # instead of letting the jump check stop both arms.
+                    lead = .9 * self.safety_gate.max_abs_joint_step_rad
+                    target_positions = [m + min(lead, max(-lead, v - m))
+                                        for v, m in zip(target_positions, current_positions)]
                 target_positions = self.arm_hold.apply(
                     target_positions,
                     left_arm_enabled,
                     right_arm_enabled,
                 )
-            elif any_controller_enabled:
+            elif any_controller_enabled and (self.simulation or self.engaged_once):
                 target_positions = arm_hold_reference
             if not any_arm_enabled:
                 self.approach_limit.last.clear()
+                if self.clearance is not None:
+                    self.clearance.reset()
+                if self.stall is not None:
+                    self.stall.since, self.stall.held = [None, None], [None, None]
+            self.last_arm_target = (target_positions, left_arm_enabled, right_arm_enabled)
 
         safe, reasons = self.safety_gate.evaluate(
             self.status,
@@ -574,13 +664,15 @@ class G1XRTeleopNode(Node):
                 compute_ms=(time.monotonic()-now)*1000,
                 events=xr_debug.get("controller_events"),
                 link={k: xr_debug[k] for k in ("seq", "age_ms", "rtt_ms", "calibrated", "lost", "faults")
-                      if k in xr_debug}, fresh=controller_stream_healthy,
+                      if k in xr_debug},
+                clearance=None if self.clearance is None else self.clearance.values, fresh=controller_stream_healthy,
                 grip=[float(frame.controller.left_squeeze), float(frame.controller.right_squeeze)],
                 trigger=[float(frame.controller.left_trigger), float(frame.controller.right_trigger)],
                 gripper={side: ctrl.position for side, ctrl in self.grippers.items()},
                 stop=bool(frame.controller.right_a_button), reasons=list(reasons),
                 targets=[pose.tolist() if active and pose is not None else None
                          for pose in (left_wrist, right_wrist)],
+                hands=self.workspace.hands if active and self.workspace is not None else None,
                 command=list(target_positions) if active else None)
 
         if frame.controller.right_a_button:
@@ -591,12 +683,16 @@ class G1XRTeleopNode(Node):
             self.last_right_a_pressed = True
             self.calibration.reset("right_a_button")
             self.arm_ik.reset(current_positions)
-            if self._can_publish_arm_hold(current_positions):
-                self._publish_arm_target(current_positions, stamp)
+            # Latch once. Following the measured pose would creep down under load.
+            if self.stop_hold is None:
+                self.stop_hold = current_positions
+            if self._can_publish_arm_hold(self.stop_hold) and (self.simulation or self.engaged_once):
+                self._publish_arm_target(self.stop_hold, stamp)
             self._publish_loco_stop(stamp)
             self.last_safe = False
             return
         self.last_right_a_pressed = False
+        self.stop_hold = None
 
         if safe:
             if self.enable_arm and target_positions is not None:
@@ -606,8 +702,13 @@ class G1XRTeleopNode(Node):
                     frame, stamp, left_enabled, right_enabled
                 )
         else:
-            if self.last_safe and self._can_publish_arm_hold(arm_hold_reference):
+            if (self.last_safe and (self.simulation or self.engaged_once)
+                    and self._can_publish_arm_hold(arm_hold_reference)):
                 self.arm_ik.reset(current_positions)
+                self._publish_arm_target(arm_hold_reference, stamp)
+            elif (self.gravity is not None and self.engaged_once
+                    and self._can_publish_arm_hold(arm_hold_reference)):
+                # Keep the latched pose supported. Feedforward expires after 150 ms.
                 self._publish_arm_target(arm_hold_reference, stamp)
             self._publish_loco_stop(stamp)
         self.last_safe = safe
@@ -628,6 +729,30 @@ class G1XRTeleopNode(Node):
                 xr_health,
                 loco_debug_msg,
             )
+
+    def _ik_start(self, measured, left_enabled, right_enabled):
+        """Start from the last command, within reach of the measured pose.
+
+        Restarting from delayed feedback every cycle loses part of each step.
+        """
+        if self.ik_reference == "measured" or self.last_arm_target is None:
+            return measured
+        last, *was = self.last_arm_target
+        if last is None or measured is None:
+            return measured
+        half = len(measured) // 2
+        start = list(measured)
+        for side, enabled in enumerate((left_enabled, right_enabled)):
+            if enabled and was[side]:
+                for k in range(side * half, (side + 1) * half):
+                    start[k] = min(measured[k] + .09, max(measured[k] - .09, last[k]))
+        return start
+
+    def _notify(self, kind, sides):
+        """Short controller vibration, where the input supports it."""
+        notify = getattr(self.xr_input, "notify", None)
+        if notify is not None and any(sides):
+            notify(kind, sides)
 
     def _warn_unreachable(self, now):
         """Tell the operator once when the solver stays far from the hand."""

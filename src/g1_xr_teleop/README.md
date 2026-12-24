@@ -280,6 +280,7 @@ Hardware retains the original 30 Hz and 0.10 rad defaults.
 | `xr_backend` | `webxr` | webxr, native (original APK), passthrough (G1 Quest Reader over ADB) or udp (G1 Quest Reader 2.0, direct). All but webxr require simulation and controllers. |
 | `pose_frame` | `auto` | world uses independent poses in a frozen operator frame. head keeps the original coupled mapping. auto is world for udp and for passthrough in absolute mode. |
 | `udp_port` | `47110` | Port for the udp backend. |
+| `collision_guard` | `true` | Simulation. Keep the arms 22 mm from the body and each other. |
 | `ik_rotation_weight` | `0.0` | 0 uses 0.1 in simulation and the model value (0.5 for G1ARM5) on hardware. Set 0.5 to reproduce runs before this change. |
 | `xr_transport` | `usb` | USB or wifi ADB transport for native input. |
 | `quest_serial` | empty | Optional USB serial. Required connected IP:port for Wi-Fi. |

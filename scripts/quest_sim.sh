@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Fixed simulation-only entry point. No transport to the robot.
 # quest_sim.sh [udp|webxr|native|passthrough] [usb|wifi] [IP:port]
-#              [--mode relative|absolute] [--model NAME] [--frame auto|world|head] [--no-viewer]
+#              [--mode relative|absolute] [--model NAME] [--frame auto|world|head] [--wear head|neck] [--no-viewer]
 set -e
 cd "$(dirname "$0")/.."
 usage() { sed -n '3,4s/^# //p' "$0" >&2; exit 2; }
-mode=auto model=both frame=auto viewer=true
+mode=auto model=both frame=auto viewer=true wear=
 args=()
 while (($#)); do
     case "$1" in
         --mode) mode=${2:?}; shift ;;
         --model) model=${2:?}; shift ;;
         --frame) frame=${2:?}; shift ;;
+        --wear) wear=${2:?}; shift ;;
         --no-viewer) viewer=false ;;
         -*) usage ;;
         *) args+=("$1") ;;
@@ -22,10 +23,17 @@ backend=${args[0]:-udp}
 transport=${args[1]:-usb}
 serial=${args[2]:-}
 case "$backend" in webxr|native|passthrough|udp) ;; *) usage ;; esac
+# The neck is the usual position. The other inputs measure hands from the head.
+[[ -n $wear ]] || { [[ $backend == udp && $frame != head ]] && wear=neck || wear=head; }
+[[ $wear == head || $wear == neck ]] || usage
+if [[ $wear == neck && ! -f ${XDG_CONFIG_HOME:-$HOME/.config}/g1_quest/wear_neck.json ]]; then
+    echo "STOP: run scripts/quest_wear_setup.sh once, or use --wear head" >&2; exit 1
+fi
 source "$HOME/.venvs/g1_xr_teleop/bin/activate"
 source ../setup.sh
 unset CYCLONEDDS_URI
 export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=97 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+./scripts/sim_dds_clean.sh
 if [[ $backend == native || $backend == passthrough ]]; then
     export G1_ADB="${G1_ADB:-$PWD/log/phase9/platform-tools/adb}"
     if [[ ! -x "$G1_ADB" ]]; then export G1_ADB="$(command -v adb)"; fi
@@ -46,7 +54,7 @@ printf '%s %s %s %s %s\n' "$backend" "$transport" "$mode" "$model" "$frame" > "$
 trap 'echo "Stopping simulation..."' INT
 rc=0
 ros2 launch g1_xr_teleop g1_xr_teleop.launch.py simulation:=true urdf_model:="$model" \
-    xr_backend:="$backend" xr_transport:="$transport" pose_frame:="$frame" \
+    xr_backend:="$backend" xr_transport:="$transport" pose_frame:="$frame" headset_wear:="$wear" \
     ${serial:+quest_serial:="$serial"} \
     arm_tracking_mode:="$mode" enable_xr:=true enable_ik:=true enable_arm:=true \
     enable_gripper:=true enable_loco:=false sim_tracking:=velocity sim_viewer:="$viewer" || rc=$?

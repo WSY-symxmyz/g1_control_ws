@@ -3,6 +3,8 @@ import os
 
 import numpy as np
 
+from .wear_profile import load_wear
+
 
 def resolve_tracking_mode(mode, backend):
     """auto is absolute wherever a frozen operator frame is the normal input."""
@@ -35,10 +37,13 @@ def make_input(node, backend):
     if poses[0] is not None:
         neutral = np.array([[p[0, 3], 0., p[2, 3]] for p in poses])
     log = node.get_logger().warn
+    wear = load_wear(value("headset_wear"))
+    if wear is not None and node.pose_frame != "world":
+        raise ValueError("headset_wear:=neck needs pose_frame world")
     stream = world.WorldStream(node.calibration.mode == "absolute",
                                node.xr_controller_command_timeout_sec, neutral,
-                               node.pose_frame == "head", log)
-    session = os.getenv("G1_SIM_SESSION") if node.simulation else None
+                               node.pose_frame == "head", log, wear=wear)
+    session = os.getenv("G1_SIM_SESSION" if node.simulation else "G1_ROBOT_SESSION")
     trace = os.path.join(os.path.dirname(session), "packets.csv") if session else None
     if backend == "udp":
         source = world.UdpInput(stream, value("udp_port"), trace=trace, log=log)

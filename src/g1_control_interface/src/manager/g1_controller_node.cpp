@@ -35,7 +35,8 @@ G1ControllerNode::G1ControllerNode()
   status_pub_ =
       create_publisher<g1_control_msgs::msg::ControllerStatus>(
           "/g1/state/controller_status", 10);
-  status_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {
+  // Arm feedback at 50 Hz for IK. Controller status stays at 10 Hz.
+  status_timer_ = create_wall_timer(std::chrono::milliseconds(20), [this]() {
     PublishStatus();
   });
 
@@ -139,6 +140,9 @@ void G1ControllerNode::PublishStatus() {
   arm_msg.velocities = arm_state.velocities;
   arm_msg.has_state = arm_state.has_state;
   arm_state_pub_->publish(arm_msg);
+  if (++status_tick_ % 5 != 0) {
+    return;
+  }
 
   const auto snapshot = mode_manager_.snapshot();
   g1_control_msgs::msg::ControllerStatus msg;

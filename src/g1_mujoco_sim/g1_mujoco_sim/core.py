@@ -109,8 +109,8 @@ class ArmSimulation:
         if self.tracking == "baseline":
             return
         # First-order velocity filter (3 ms) with bounded slew on discontinuities.
-        dv = (np.clip(delta / dt, -1., 1.) - self.velocity) * dt / (.003 + dt)
-        self.velocity += np.clip(dv, -40 * dt, 40 * dt)
+        dv = (np.clip(delta / dt, -4., 4.) - self.velocity) * dt / (.003 + dt)
+        self.velocity += np.clip(dv, -200 * dt, 200 * dt)
 
     def step(self):
         self.sync_fingers()

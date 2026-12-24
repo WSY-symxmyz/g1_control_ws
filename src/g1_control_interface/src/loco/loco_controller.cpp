@@ -11,6 +11,13 @@ namespace g1_control_interface {
 LocoController::LocoController(rclcpp::Node* node)
     : node_(node), client_(node) {
   LoadParameters();
+  if (!node_->declare_parameter<bool>("enable_loco", true)) {
+    // Arms only. No sport API request is sent, so the FSM is never changed.
+    interface_enabled_ = false;
+    locked_ = true;
+    cached_fsm_message_ = "locomotion disabled by enable_loco:=false";
+    return;
+  }
   startup_timer_ = node_->create_wall_timer(
       std::chrono::duration<double>(startup_delay_sec_), [this]() {
         startup_timer_->cancel();
@@ -47,6 +54,10 @@ void LocoController::LoadParameters() {
 }
 
 bool LocoController::enable(std::string& message) {
+  if (locked_) {
+    message = "locomotion disabled by enable_loco:=false";
+    return false;
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     interface_enabled_ = true;
@@ -108,6 +119,10 @@ bool LocoController::command_velocity(const LocoCommand& command,
 }
 
 bool LocoController::stop(std::string& message) {
+  if (locked_) {
+    message = "locomotion disabled, nothing to stop";
+    return true;
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     command_pending_ = false;

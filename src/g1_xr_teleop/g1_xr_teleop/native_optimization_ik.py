@@ -118,6 +118,10 @@ class NativeOptimizationIK:
         filter_weights=(0.4, 0.3, 0.2, 0.1),
         urdf_model="both",
         rotation_weight=0.0,
+        min_abduction_rad=None,
+        restart_after=0,
+        joint_lower=(),
+        joint_upper=(),
     ):
         try:
             import pinocchio as pin
@@ -160,8 +164,23 @@ class NativeOptimizationIK:
         self.data = self.model.createData()
         self.left_frame_id = self.model.getFrameId("L_ee")
         self.right_frame_id = self.model.getFrameId("R_ee")
-        self.lower = np.asarray(self.model.lowerPositionLimit, dtype=float)
-        self.upper = np.asarray(self.model.upperPositionLimit, dtype=float)
+        self.lower = np.array(self.model.lowerPositionLimit, dtype=float)
+        self.upper = np.array(self.model.upperPositionLimit, dtype=float)
+        # The arm controller may clamp inside the URDF limits. A target beyond its
+        # clamp never arrives and looks like a blocked arm.
+        if len(joint_lower):
+            self.lower = np.maximum(self.lower, joint_lower)
+        if len(joint_upper):
+            self.upper = np.minimum(self.upper, joint_upper)
+        # Solves with a large error before another arm posture is tried. 0 disables.
+        self.restart_after = int(restart_after)
+        self._poor = 0
+        self._seed = None
+        if min_abduction_rad is not None:
+            # Keep the upper arms away from the torso. Roll is mirrored on the right.
+            half = self.model.nq // 2
+            self.lower[1] = max(self.lower[1], float(min_abduction_rad))
+            self.upper[half + 1] = min(self.upper[half + 1], -float(min_abduction_rad))
         self.last_solution = np.zeros(self.model.nq, dtype=float)
         self._filter_queue = []
         self.diagnostics = IKDiagnostics()
@@ -207,7 +226,7 @@ class NativeOptimizationIK:
                 args=(left_target, right_target, current_q),
                 bounds=(self.lower, self.upper),
                 method="trf",
-                jac="2-point",
+                jac=self._jacobian,
                 x_scale="jac",
                 max_nfev=self.max_nfev,
                 ftol=self.ftol,
@@ -217,9 +236,10 @@ class NativeOptimizationIK:
         except Exception as exc:
             return self._fallback(current_q, started, "solver_exception", str(exc))
 
-        candidate = np.asarray(result.x, dtype=float)
+        candidate = self._escape(np.asarray(result.x, dtype=float), left_target, right_target)
         solver_errors = self.pose_errors(candidate, left_target, right_target)
-        solver_cost = float(2.0 * result.cost)
+        residual = self._residual(candidate, left_target, right_target, current_q)
+        solver_cost = float(residual @ residual)
         raw_max_step = float(np.max(np.abs(candidate - current_q)))
         finite = bool(np.all(np.isfinite(candidate)))
         improved = solver_cost <= initial_cost + 1e-9
@@ -294,6 +314,54 @@ class NativeOptimizationIK:
         self.last_solution = filtered.copy()
         return filtered, np.zeros(self.model.nv)
 
+    RESTART_ERROR = .03
+
+    def _escape(self, candidate, left_target, right_target):
+        """Leave a local minimum, such as a wrist wound the wrong way.
+
+        The new posture is only a target. Step and speed limits still apply.
+        """
+        if not self.restart_after:
+            return candidate
+
+        def errors(q):
+            e = self.pose_errors(q, left_target, right_target)
+            return np.array([e["left_position_m"], e["right_position_m"]])
+        now = errors(candidate)
+        half = self.model.nq // 2
+        if self._seed is not None:
+            # Keep heading for the accepted posture until the solver settles there.
+            if np.all(now < self.RESTART_ERROR) or self._poor > self.restart_after + 180:
+                self._seed, self._poor = None, 0
+                return candidate
+            start = self._seed
+        elif np.all(now < self.RESTART_ERROR):
+            self._poor = 0
+            return candidate
+        else:
+            self._poor += 1
+            if self._poor < self.restart_after:
+                return candidate
+            start = np.clip(np.zeros(self.model.nq), self.lower, self.upper)
+        self._poor += 1
+        again = self.least_squares(
+            self._residual, np.clip(start, self.lower + 1e-9, self.upper - 1e-9),
+            args=(left_target, right_target, start), bounds=(self.lower, self.upper), method="trf",
+            jac=self._jacobian, x_scale="jac", max_nfev=self.max_nfev, ftol=self.ftol, xtol=self.xtol,
+            gtol=self.gtol).x
+        better = errors(again) < .4 * now
+        better &= now > self.RESTART_ERROR
+        if not better.any():
+            self._seed, self._poor = None, 0
+            return candidate
+        out = candidate.copy()
+        for side in (0, 1):
+            if better[side]:
+                part = slice(side * half, (side + 1) * half)
+                out[part] = again[part]
+        self._seed = again
+        return out
+
     def forward_kinematics(self, q):
         q = np.asarray(q, dtype=float).reshape(-1)
         if q.size != self.model.nq:
@@ -329,6 +397,7 @@ class NativeOptimizationIK:
 
     def reset(self, current_q=None):
         self._filter_queue.clear()
+        self._seed, self._poor = None, 0
         validated = self._validated_current_q(current_q)
         if validated is not None:
             self.last_solution = validated.copy()
@@ -396,6 +465,24 @@ class NativeOptimizationIK:
             )
         )
 
+    def _jacobian(self, q, left_target, right_target, q_last):
+        """Analytic derivative of _residual."""
+        del q_last
+        pin, n = self.pin, self.model.nq
+        q = np.asarray(q, dtype=float)
+        pin.computeJointJacobians(self.model, self.data, q)
+        pin.updateFramePlacements(self.model, self.data)
+        rows = np.zeros((12, n))
+        for k, (frame, target) in enumerate(((self.left_frame_id, left_target),
+                                             (self.right_frame_id, right_target))):
+            jac = pin.getFrameJacobian(self.model, self.data, frame, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+            error = self.data.oMf[frame].rotation @ target[:3, :3].T
+            rows[3 * k:3 * k + 3] = np.sqrt(self.position_weight) * jac[:3]
+            # error -> exp(w) error in the world frame needs the left Jacobian inverse.
+            rows[6 + 3 * k:9 + 3 * k] = np.sqrt(self.rotation_weight) * pin.Jlog3(error).T @ jac[3:]
+        return np.vstack((rows, np.sqrt(self.regularization_weight) * np.eye(n),
+                          np.sqrt(self.smooth_weight) * np.eye(n)))
+
     def _validated_current_q(self, q):
         if q is None:
             return None
@@ -424,9 +511,13 @@ class NativeOptimizationIK:
         if self.max_output_step_rad <= 0.0:
             return candidate
         delta = candidate - current_q
-        largest_step = float(np.max(np.abs(delta)))
-        motion_scale = largest_step / self.max_output_step_rad
-        return current_q + delta / max(motion_scale, 1.0)
+        # Per arm. A distant target on one side must not slow the other side.
+        half = delta.size // 2
+        result = np.array(current_q, dtype=float)
+        for part in (slice(0, half), slice(half, None)):
+            scale = float(np.max(np.abs(delta[part]))) / self.max_output_step_rad
+            result[part] += delta[part] / max(scale, 1.0)
+        return result
 
     def _filter(self, q):
         self._filter_queue.append(np.asarray(q, dtype=float).copy())

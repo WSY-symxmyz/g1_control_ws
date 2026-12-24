@@ -121,6 +121,8 @@ public:
 
     bool is_connected() const { return connected; }
     uint64_t send_errors() const { return errors; }
+    // Latest haptic event: count << 16 | kind << 8 | hands.
+    uint32_t haptic_status() const { return status; }
 
 private:
     void send_locked() {
@@ -210,6 +212,7 @@ private:
                                        b + 40, sizeof e)) continue;
                 echo_seq = h.seq;
                 last_echo = t4;
+                status = e.status;
                 echo[0] = e.t1; echo[1] = e.t2; echo[2] = e.t3; echo[3] = t4;
             }
         }
@@ -242,6 +245,7 @@ private:
     std::thread worker;
     std::atomic<bool> running{false}, connected{false};
     std::atomic<uint64_t> errors{0};
+    std::atomic<uint32_t> status{0};
     std::vector<uint32_t> manual;
     Log log_ = nullptr;
     int fd = -1;
